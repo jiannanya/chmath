@@ -216,22 +216,30 @@ template <floating T>
         return std::nullopt;
     const T d = clamp(dot(*a, *b), T(-1), T(1));
     const auto c = cross(*a, *b);
-    if (d < T(0) && length_squared(c) <= square(epsilon<T>)) {
-        std::size_t i = 0;
-        if (std::abs((*a)[1]) < std::abs((*a)[i]))
-            i = 1;
-        if (std::abs((*a)[2]) < std::abs((*a)[i]))
-            i = 2;
-        vec<T, 3> basis;
-        basis[i] = T(1);
-        return quat<T>(normalize(cross(*a, basis)), T(0));
+    // Choose the half-angle identity with a well-conditioned denominator.
+    if (d >= T(0)) {
+        if (c == vec<T, 3>{})
+            return quat<T>{}; // Exact parallel directions, including signed zeros.
+        const T w = T(1) + d;
+        const T inverse_length = T(1) / std::sqrt(length_squared(c) + w * w);
+        return quat<T>(c * inverse_length, w * inverse_length);
     }
-    // atan2 remains accurate near 180 degrees where 1+dot loses precision.
-    const T s = length(c);
-    if (s == T(0))
-        return quat<T>{};
-    const T half_angle = std::atan2(s, d) / T(2);
-    return quat<T>((c / s) * std::sin(half_angle), std::cos(half_angle));
+    const T squared_sine = length_squared(c);
+    if (squared_sine <= square(epsilon<T>)) {
+        // Preserve the x/y/z tie order when choosing the least-aligned basis axis.
+        const T x = std::abs((*a)[0]), y = std::abs((*a)[1]), z = std::abs((*a)[2]);
+        const bool use_x = x <= y && x <= z, use_y = y < x && y <= z;
+        const vec<T, 3> basis{T(use_x), T(use_y), T(!use_x && !use_y)};
+        const auto axis = cross(*a, basis);
+        // Removing the smallest component leaves squared length at least 2/3.
+        return quat<T>(axis * (T(1) / std::sqrt(length_squared(axis))), T(0));
+    }
+    // For nearly opposite vectors the products in cross(a,b) nearly cancel.
+    // cross(a,a+b) retains the axis with products on the scale of the residual.
+    const auto axis = cross(*a, *a + *b);
+    const T sine = std::sqrt((T(1) - d) / T(2));
+    const T cross_length = std::sqrt(length_squared(axis));
+    return quat<T>((axis / cross_length) * sine, cross_length / (T(2) * sine));
 }
 using quatf = quat<float>;
 using quatd = quat<double>;

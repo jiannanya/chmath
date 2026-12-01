@@ -248,3 +248,31 @@ CH_TEST(matrix_vector_product_reference) {
     constexpr auto constant_result = constant_matrix * constant_vector;
     CHECK(constant_result == vec4f{2.0F, 4.0F, 6.0F, 8.0F});
 }
+CH_TEST(matrix_finite_blocks_and_tail) {
+    constexpr mat<double, 7, 5> zero;
+    static_assert(is_finite(zero));
+    const auto check = []<class T>() {
+        mat<T, 7, 5> a;
+        a.elements.fill(std::numeric_limits<T>::max());
+        CHECK(is_finite(a));
+        for (auto &entry : a.elements) {
+            for (T invalid : {std::numeric_limits<T>::infinity(),
+                              -std::numeric_limits<T>::infinity(),
+                              std::numeric_limits<T>::quiet_NaN()}) {
+                entry = invalid;
+                CHECK(!is_finite(a));
+            }
+            entry = std::numeric_limits<T>::lowest();
+        }
+        CHECK(is_finite(a));
+    };
+    auto odd = mat<double, 17, 17>::identity();
+    odd(16, 16) = 0;
+    CHECK(!factor_lu(odd));
+    odd(16, 16) = 1;
+    odd(16, 0) = std::numeric_limits<double>::quiet_NaN();
+    CHECK(!factor_lu(odd));
+    check.template operator()<float>();
+    check.template operator()<double>();
+    check.template operator()<long double>();
+}

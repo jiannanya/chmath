@@ -217,8 +217,23 @@ template <scalar T, std::size_t N> [[nodiscard]] constexpr T trace(const mat<T, 
 }
 template <floating T, std::size_t R, std::size_t C>
 [[nodiscard]] constexpr bool is_finite(const mat<T, R, C> &a) noexcept {
-    for (T x : a.elements)
-        if (!is_finite(x))
+    std::size_t i = 0;
+    if constexpr (R * C >= 32) {
+        if (!std::is_constant_evaluated()) {
+            // Reduce independent lanes within one block, then exit on the
+            // first bad block. Small matrices and the tail use scalar checks.
+            constexpr std::size_t block = 16;
+            for (; R * C - i >= block; i += block) {
+                unsigned finite = 1;
+                for (std::size_t j = 0; j < block; ++j)
+                    finite &= static_cast<unsigned>(std::isfinite(a.elements[i + j]));
+                if (!finite)
+                    return false;
+            }
+        }
+    }
+    for (; i < R * C; ++i)
+        if (!is_finite(a.elements[i]))
             return false;
     return true;
 }
@@ -407,18 +422,41 @@ template <floating T, std::size_t N>
 factor_lu(const mat<T, N, N> &a, T tolerance = epsilon<T>) noexcept {
     if (!is_finite(tolerance) || tolerance < T(0))
         return std::nullopt;
+    std::array<T, N> scales{};
+    if constexpr (N >= 16) {
+        // Traverse contiguous row groups, rejecting invalid or empty rows
+        // before copying the matrix. Each lane retains its column order.
+        constexpr std::size_t group = 8;
+        for (std::size_t base = 0; base < N; base += group) {
+            const std::size_t rows = std::min(group, N - base);
+            unsigned finite = 1;
+            for (std::size_t j = 0; j < N; ++j)
+                for (std::size_t k = 0; k < rows; ++k) {
+                    const T value = a(base + k, j);
+                    finite &= static_cast<unsigned>(is_finite(value));
+                    scales[base + k] = std::max(scales[base + k], detail::matrix_magnitude(value));
+                }
+            if (!finite)
+                return std::nullopt;
+            for (std::size_t k = 0; k < rows; ++k)
+                if (scales[base + k] == T(0))
+                    return std::nullopt;
+        }
+    }
     lu_factorization<T, N> lu;
     lu.factors = a;
-    std::array<T, N> scales{}, reciprocal_scales{};
+    std::array<T, N> reciprocal_scales{};
     for (std::size_t i = 0; i < N; ++i) {
         lu.permutation[i] = i;
-        for (std::size_t j = 0; j < N; ++j) {
-            if (!is_finite(a(i, j)))
+        if constexpr (N < 16) {
+            for (std::size_t j = 0; j < N; ++j) {
+                if (!is_finite(a(i, j)))
+                    return std::nullopt;
+                scales[i] = std::max(scales[i], detail::matrix_magnitude(a(i, j)));
+            }
+            if (scales[i] == T(0))
                 return std::nullopt;
-            scales[i] = std::max(scales[i], detail::matrix_magnitude(a(i, j)));
         }
-        if (scales[i] == T(0))
-            return std::nullopt;
         reciprocal_scales[i] = std::is_constant_evaluated() ? T(0) : T(1) / scales[i];
     }
     for (std::size_t k = 0; k < N; ++k) {

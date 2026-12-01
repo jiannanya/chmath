@@ -342,6 +342,11 @@ CH_TEST(parallel_queries_match_serial) {
     CHECK(classify_batch(frustum_view, std::span<const aabb3d>{boxes},
                          std::span<containment>{classified_parallel}, 8U));
     CHECK(classified == classified_parallel);
+    const auto aligned = *extract_frustum(mat4d::identity());
+    CHECK(classify_batch(aligned, std::span<const aabb3d>{boxes},
+                         std::span<containment>{classified_parallel}, 8U));
+    for (std::size_t i = 0; i < n; ++i)
+        CHECK(classified_parallel[i] == classify(aligned, boxes[i]));
 }
 
 CH_TEST(parallel_rotation_rejects_nonunit_quaternion_before_workers) {

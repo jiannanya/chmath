@@ -79,6 +79,14 @@ CH_TEST(bspline_repeated_knots_and_nonclamped) {
     CHECK(open);
     NEAR(*open->evaluate(2.0), (control[0] + control[1]) / 2.0, 1e-12);
     NEAR(*open->evaluate(5.0), (control[3] + control[4]) / 2.0, 1e-12);
+    // Both domain endpoints repeat inside the searchable knot range.
+    const std::array<double, 8> repeated_ends{-1, 0, 0, 0, 1, 1, 1, 2};
+    const auto single = bspline_view<double, 2, 2>::create(control, repeated_ends);
+    CHECK(single);
+    CHECK(single->evaluate(0) == control[1]);
+    CHECK(single->evaluate(1) == control[3]);
+    CHECK(single->derivative(0) == (control[2] - control[1]) * 2.);
+    CHECK(single->derivative(1) == (control[3] - control[2]) * 2.);
     const std::array constant{vec2d{1, 2}, vec2d{3, 4}};
     const std::array<double, 3> steps{0, 1, 2};
     const auto degree0 = bspline_view<double, 2, 0>::create(constant, steps);

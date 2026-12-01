@@ -193,6 +193,21 @@ int main() {
                     (*spline->evaluate(t))[0] + (*rational->evaluate(t))[1] + integral->value +
                     (*solved)[0] + hit->enter + x[0];
     }
+    std::array<aabb3d, 97> batch_boxes;
+    std::array<containment, batch_boxes.size()> visibility;
+    for (std::size_t i = 0; i < batch_boxes.size(); ++i) {
+        const vec3d center{double(i % 3), 0, -double(i)};
+        batch_boxes[i] = {center - vec3d{1}, center + vec3d{1}};
+    }
+    const auto projected = *extract_frustum(*perspective(1., 1., 0.1, 100.));
+    auto clipped = projected;
+    clipped.active_mask &= 31U;
+    for (const auto &f : {*extract_frustum(mat4d::identity()), projected, clipped}) {
+        if (!classify_batch(f, std::span<const aabb3d>{batch_boxes}, std::span<containment>{visibility}))
+            return 18;
+        for (auto v : visibility)
+            checksum += static_cast<int>(v);
+    }
     const auto allocations = allocation_count.load() - before;
     std::printf("core operations: %zu heap allocations, checksum=%.9f\n", allocations, checksum);
     return allocations == 0 && is_finite(checksum) && checksum > 0 ? 0 : 10;

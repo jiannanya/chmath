@@ -177,3 +177,68 @@ CH_TEST(geometry_transform_bounds_mirrored_axes) {
     CHECK(b.lower == vec3d{-8, 6, -24});
     CHECK(b.upper == vec3d{-2, 15, -12});
 }
+CH_TEST(geometry_frustum_batch_matches_plane_tests) {
+    const auto compare = []<class T>() {
+        using V = vec<T, 3>;
+        constexpr std::size_t count = 97;
+        std::array<aabb<T>, count> boxes;
+        const T huge = std::numeric_limits<T>::max();
+        const T tiny = std::numeric_limits<T>::denorm_min();
+        const T inf = std::numeric_limits<T>::infinity();
+        const T nan = std::numeric_limits<T>::quiet_NaN();
+        for (auto &box : boxes) {
+            const V center{test::sample<T>(), test::sample<T>(), test::sample<T>()};
+            box = {center - V{T(1)}, center + V{T(1)}};
+        }
+        boxes[0] = {};
+        boxes[1] = {V{-huge}, V{huge}};
+        boxes[2] = {V{-inf}, V{huge}};
+        boxes[3] = {V{-huge}, V{inf}};
+        boxes[4] = {V{}, V{nan}};
+        boxes[5] = {V{-tiny}, V{tiny}};
+        boxes[6] = {V{T(1)}, V{T(1)}};
+        boxes[7] = {V{std::nextafter(T(1), inf)}, V{T(2)}};
+        auto f = *extract_frustum(mat<T, 4, 4>::identity());
+        const auto verify = [&] {
+            std::array<containment, count> result;
+            for (std::size_t n : {std::size_t(63), std::size_t(64), boxes.size()}) {
+                CHECK(classify_batch(f, std::span<const aabb<T>>{boxes}.first(n),
+                                     std::span<containment>{result}.first(n)));
+                for (std::size_t i = 0; i < n; ++i)
+                    CHECK(result[i] == classify(f, boxes[i]));
+            }
+        };
+        for (unsigned mask = 0; mask < 64; ++mask) {
+            f.active_mask = static_cast<std::uint8_t>(mask);
+            verify();
+        }
+        const auto aligned = f;
+        f = *extract_frustum(to_matrix(rotation(from_euler_xyz(
+            V{T(0.3), T(-0.7), T(1.1)}))));
+        for (unsigned mask = 0; mask < 64; ++mask) {
+            f.active_mask = static_cast<std::uint8_t>(mask);
+            verify();
+        }
+        f = aligned;
+        // Duplicate and contradictory half-spaces can still intersect a wide box.
+        f.planes[2] = f.planes[0];
+        f.planes[2].offset = T(-3);
+        f.planes[4].offset = tiny;
+        f.planes[5].offset = huge;
+        verify();
+        // Public frusta can contain non-unit or non-finite planes.
+        f.planes[0].normal[1] = tiny;
+        verify();
+        f.planes[0].normal = V{};
+        verify();
+        f.planes[0].normal[0] = T(2);
+        verify();
+        f.planes[0].normal[0] = nan;
+        verify();
+        f.planes[0].normal[0] = T(1);
+        f.planes[0].offset = inf;
+        verify();
+    };
+    compare.template operator()<float>();
+    compare.template operator()<double>();
+}

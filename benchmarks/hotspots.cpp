@@ -221,34 +221,43 @@ template <floating T>
 void frustum_hotspots(std::size_t count, double &checksum) {
     std::vector<aabb<T>> boxes(count);
     std::vector<containment> output(count);
-    const auto f = extract_frustum(mat<T, 4, 4>::identity());
-    if (!f)
+    const auto aligned = extract_frustum(mat<T, 4, 4>::identity());
+    const auto rotated = extract_frustum(to_matrix(rotation(from_euler_xyz(
+        vec<T, 3>{T(0.3), T(-0.7), T(1.1)}))));
+    const auto projection = perspective(T(1), T(1), T(0.1), T(100));
+    if (!projection)
+        std::abort();
+    const auto projected = extract_frustum(*projection);
+    if (!aligned || !rotated || !projected)
         std::abort();
     std::mt19937 random(20261130);
     std::uniform_real_distribution<T> sample(T(-1), T(1));
     const std::string prefix = std::same_as<T, float> ? "frustum float " : "frustum AABB ";
-    const std::string names[]{prefix + "mixed", prefix + "inside", prefix + "crossing"};
-    for (int scenario = 0; scenario < 3; ++scenario) {
+    const std::string names[]{prefix + "mixed", prefix + "inside", prefix + "crossing",
+                              prefix + "rotated mixed", prefix + "perspective mixed"};
+    for (int scenario = 0; scenario < 5; ++scenario) {
+        const auto &f = scenario == 3 ? *rotated : (scenario == 4 ? *projected : *aligned);
+        const bool mixed = scenario == 0 || scenario >= 3;
         for (auto &box : boxes) {
             const vec<T, 3> center{sample(random), sample(random), sample(random)};
-            const T scale = scenario == 0 ? T(5) : T(0.5);
+            const T scale = mixed ? T(5) : T(0.5);
             const vec<T, 3> extent{scenario == 2 ? T(0.8) : T(0.05)};
             auto position = center * scale;
-            if (scenario != 0)
+            if (!mixed)
                 position[2] = center[2] * T(0.2) + T(0.5);
             box = {position - extent, position + extent};
         }
         measure_hotspot(
             names[scenario].c_str(), count,
             [&] {
-                if (!classify_batch(*f, std::span<const aabb<T>>{boxes},
+                if (!classify_batch(f, std::span<const aabb<T>>{boxes},
                                     std::span<containment>{output}))
                     std::abort();
                 return double(output[count / 2]);
             },
             checksum);
         for (std::size_t i = 0; i < count; ++i)
-            if (output[i] != classify(*f, boxes[i]))
+            if (output[i] != classify(f, boxes[i]))
                 std::abort();
     }
 }

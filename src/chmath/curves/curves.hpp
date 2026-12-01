@@ -190,17 +190,13 @@ template <floating T, std::size_t Degree>
 }
 template <floating T, std::size_t Degree>
 [[nodiscard]] std::size_t knot_span(std::span<const T> knots, std::size_t count, T u) noexcept {
-    if (u == knots[count])
-        return static_cast<std::size_t>(
-                   std::lower_bound(knots.begin() + Degree + 1,
-                                    knots.begin() + static_cast<std::ptrdiff_t>(count) + 1, u) -
-                   knots.begin()) -
-               1;
-    return static_cast<std::size_t>(
-               std::upper_bound(knots.begin() + Degree,
-                                knots.begin() + static_cast<std::ptrdiff_t>(count) + 1, u) -
-               knots.begin()) -
-           1;
+    // The validated domain endpoints bracket u. Search only interior knots;
+    // a single span has an empty search range, including at its right endpoint.
+    const auto first = knots.begin() + Degree + 1;
+    const auto last = knots.begin() + static_cast<std::ptrdiff_t>(count);
+    const auto next = u == knots[count] ? std::lower_bound(first, last, u)
+                                        : std::upper_bound(first, last, u);
+    return static_cast<std::size_t>(next - knots.begin()) - 1;
 }
 template <floating T, std::size_t N, std::size_t Degree>
 [[nodiscard]] vec<T, N> de_boor(std::array<vec<T, N>, Degree + 1> &work, std::span<const T> knots,

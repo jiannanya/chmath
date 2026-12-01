@@ -243,16 +243,17 @@ symmetric_eigen(const mat<T, N, N> &input, T tolerance = epsilon<T>,
         for (std::size_t j = i + 1; j < N; ++j) {
             if (!detail::almost_equal_value(a(i, j), a(j, i), tolerance, tolerance))
                 return std::nullopt;
-            const T average = (a(i, j) + a(j, i)) / T(2);
-            a(i, j) = average;
-            a(j, i) = average;
+            a(i, j) = (a(i, j) + a(j, i)) / T(2);
         }
     for (std::size_t sweep = 0; sweep <= max_sweeps; ++sweep) {
-        T off{};
-        for (std::size_t i = 0; i < N; ++i)
-            for (std::size_t j = i + 1; j < N; ++j)
-                off = std::max(off, std::abs(a(i, j)));
-        if (off <= tolerance) {
+        bool needs_rotation = false;
+        for (std::size_t j = 1; j < N && !needs_rotation; ++j)
+            for (std::size_t i = 0; i < j; ++i)
+                if (std::abs(a(i, j)) > tolerance) {
+                    needs_rotation = true;
+                    break;
+                }
+        if (!needs_rotation) {
             result.converged = true;
             break;
         }
@@ -274,20 +275,24 @@ symmetric_eigen(const mat<T, N, N> &input, T tolerance = epsilon<T>,
                 const T t = std::copysign(T(1), theta) / (std::abs(theta) + hypotenuse);
                 const T c = T(1) / std::sqrt(T(1) + t * t), s = t * c;
                 const T app = a(p, p), aqq = a(q, q);
-                for (std::size_t k = 0; k < N; ++k)
-                    if (k != p && k != q) {
-                        const T akp = a(k, p), akq = a(k, q);
-                        a(k, p) = a(p, k) = c * akp - s * akq;
-                        a(k, q) = a(q, k) = s * akp + c * akq;
-                    }
+                // Only the upper triangle is read by subsequent Jacobi rotations.
+                // The pair of entries has a different orientation in each range.
+                const auto rotate_pair = [c, s](T &left, T &right) {
+                    const T x = left, y = right;
+                    left = c * x - s * y;
+                    right = s * x + c * y;
+                };
+                for (std::size_t k = 0; k < p; ++k)
+                    rotate_pair(a(k, p), a(k, q));
+                for (std::size_t k = p + 1; k < q; ++k)
+                    rotate_pair(a(p, k), a(k, q));
+                for (std::size_t k = q + 1; k < N; ++k)
+                    rotate_pair(a(p, k), a(q, k));
                 a(p, p) = c * c * app - T(2) * s * c * apq + s * s * aqq;
                 a(q, q) = s * s * app + T(2) * s * c * apq + c * c * aqq;
-                a(p, q) = a(q, p) = T(0);
-                for (std::size_t k = 0; k < N; ++k) {
-                    const T vp = result.vectors(k, p), vq = result.vectors(k, q);
-                    result.vectors(k, p) = c * vp - s * vq;
-                    result.vectors(k, q) = s * vp + c * vq;
-                }
+                a(p, q) = T(0);
+                for (std::size_t k = 0; k < N; ++k)
+                    rotate_pair(result.vectors(k, p), result.vectors(k, q));
             }
         ++result.sweeps;
     }

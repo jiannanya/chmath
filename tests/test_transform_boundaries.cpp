@@ -200,3 +200,34 @@ CH_TEST(viewport_offset_depth_roundtrip) {
 CH_TEST(viewport_zero_depth_interval_rejected) {
     CHECK(!project(vec3d{}, mat4d::identity(), viewport<double>{0, 0, 1, 1, 0.5, 0.5}));
 }
+CH_TEST(rotation_between_half_angle_boundaries) {
+    const auto check = []<class T>() {
+        using V = vec<T, 3>;
+        const T eps = std::numeric_limits<T>::epsilon();
+        const T tol = T(12) * eps;
+        for (T x : {T(-1), -eps, T(0), eps, T(1)})
+            for (T y : {T(-1), T(-128) * eps, T(128) * eps, T(1)})
+                for (T scale : {std::numeric_limits<T>::min(), T(1),
+                                std::numeric_limits<T>::max() / T(2)}) {
+                    const V to{x * scale, y * scale, T(0)};
+                    const auto q = rotation_between(V{scale, T(0), T(0)}, to);
+                    CHECK(q);
+                    NEAR(dot(*q, *q), T(1), tol);
+                    NEAR(rotate(*q, V{T(1), T(0), T(0)}), normalize(to), tol);
+                }
+        // Cancellation in a cross product of nearly opposite oblique vectors
+        // can tilt the rotation axis even when its length is representable.
+        const V from{T(0.37), T(-0.93), T(0.61)};
+        for (int i = 0; i < 128; ++i) {
+            const V to = -from + V{test::sample<T>(), test::sample<T>(), test::sample<T>()}
+                                     * std::sqrt(eps);
+            const auto q = rotation_between(from, to);
+            CHECK(q);
+            NEAR(rotate(*q, normalize(from)), normalize(to), T(40) * eps);
+        }
+        const auto parallel = rotation_between(V{T(1), T(0), T(0)}, V{T(2), T(0), T(0)});
+        CHECK(parallel && *parallel == quat<T>{});
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
+}

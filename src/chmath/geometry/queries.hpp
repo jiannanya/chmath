@@ -92,6 +92,120 @@ intersect_many(const prepared_ray<T, N> &r, std::span<const aabb<T, N>> boxes,
         output[i] = r.intersect(boxes[i], lo, hi);
     return true;
 }
+namespace detail {
+// An axis-aligned orthographic frustum reduces to up to six interval tests.
+// Recognize only exact signed coordinate axes, preserving strict plane tests.
+template <floating T>
+[[nodiscard]] inline bool axis_aligned_limits(const frustum<T> &f, aabb<T> &limits) noexcept {
+    limits.lower = vec<T, 3>{std::numeric_limits<T>::lowest()};
+    limits.upper = vec<T, 3>{std::numeric_limits<T>::max()};
+    for (std::size_t i = 0; i < f.planes.size(); ++i) {
+        if ((f.active_mask & (1U << i)) == 0)
+            continue;
+        const auto &plane = f.planes[i];
+        if (!is_finite(plane.offset))
+            return false;
+        std::size_t axis = 0;
+        while (axis < 3 && plane.normal[axis] == T(0))
+            ++axis;
+        if (axis == 3 || std::abs(plane.normal[axis]) != T(1))
+            return false;
+        for (std::size_t j = axis + 1; j < 3; ++j)
+            if (plane.normal[j] != T(0))
+                return false;
+        if (plane.normal[axis] > T(0))
+            limits.lower[axis] = std::max(limits.lower[axis], -plane.offset);
+        else
+            limits.upper[axis] = std::min(limits.upper[axis], plane.offset);
+    }
+    return true;
+}
+template <floating T>
+inline bool classify_axis_aligned(const frustum<T> &f, std::span<const aabb<T>> input,
+                                  std::span<containment> output) noexcept {
+    aabb<T> limits;
+    if (!axis_aligned_limits(f, limits))
+        return false;
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const auto &b = input[i];
+        // Independent comparisons let the compiler vectorize across boxes.
+        // Ordered finite endpoints are part of the AABB validity contract.
+        unsigned overlaps = 1, inside = 1;
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const T lo = b.lower[axis], hi = b.upper[axis];
+            overlaps &= static_cast<unsigned>(lo <= hi && lo >= std::numeric_limits<T>::lowest() &&
+                                              hi <= std::numeric_limits<T>::max() &&
+                                              hi >= limits.lower[axis] && lo <= limits.upper[axis]);
+            inside &= static_cast<unsigned>(lo >= limits.lower[axis] && hi <= limits.upper[axis]);
+        }
+        output[i] = overlaps ? (inside ? containment::inside : containment::intersecting)
+                             : containment::outside;
+    }
+    return true;
+}
+// Each plane chooses the same two support corners for every box. Pointers to
+// members select the endpoints without assuming a layout for aabb or vec.
+template <bool AllActive, floating T>
+inline void classify_boxes(const frustum<T> &f, std::span<const aabb<T>> input,
+                           std::span<containment> output) noexcept {
+    using bound = vec<T, 3> aabb<T>::*;
+    struct corners {
+        const plane<T> *face;
+        bound positive[3], negative[3];
+    };
+    std::array<corners, 6> support;
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < f.planes.size(); ++i) {
+        if (!AllActive && (f.active_mask & (1U << i)) == 0)
+            continue;
+        auto &entry = support[count++];
+        entry.face = &f.planes[i];
+        for (std::size_t j = 0; j < 3; ++j) {
+            const bool positive = f.planes[i].normal[j] >= T(0);
+            entry.positive[j] = positive ? &aabb<T>::upper : &aabb<T>::lower;
+            entry.negative[j] = positive ? &aabb<T>::lower : &aabb<T>::upper;
+        }
+    }
+    for (std::size_t n = 0; n < input.size(); ++n) {
+        const auto &box = input[n];
+        auto state = containment::outside;
+        if (box.valid()) {
+            state = containment::inside;
+            for (std::size_t i = 0; i < (AllActive ? support.size() : count); ++i) {
+                const auto &face = AllActive ? f.planes[i] : *support[i].face;
+                const auto corner = [&](const bound (&bounds)[3]) {
+                    return vec<T, 3>{(box.*bounds[0])[0], (box.*bounds[1])[1],
+                                     (box.*bounds[2])[2]};
+                };
+                if (face.signed_distance(corner(support[i].positive)) < T(0)) {
+                    state = containment::outside;
+                    break;
+                }
+                if (face.signed_distance(corner(support[i].negative)) < T(0))
+                    state = containment::intersecting;
+            }
+        }
+        output[n] = state;
+    }
+}
+template <floating T, class Shape>
+inline void classify_range(const frustum<T> &f, std::span<const Shape> input,
+                           std::span<containment> output) noexcept {
+    if constexpr (std::same_as<Shape, aabb<T>>) {
+        if (input.size() >= 64) {
+            if (classify_axis_aligned(f, input, output))
+                return;
+            if ((f.active_mask & 63U) == 63U)
+                classify_boxes<true>(f, input, output);
+            else
+                classify_boxes<false>(f, input, output);
+            return;
+        }
+    }
+    for (std::size_t i = 0; i < input.size(); ++i)
+        output[i] = classify(f, input[i]);
+}
+} // namespace detail
 template <floating T, class Shape>
     requires requires(const frustum<T> &f, const Shape &shape) {
         { classify(f, shape) } -> std::same_as<containment>;
@@ -101,8 +215,7 @@ template <floating T, class Shape>
     if (input.size() != output.size() || detail::spans_overlap(input, output) ||
         detail::spans_overlap(std::span<const frustum<T>>{&f, 1}, output))
         return false;
-    for (std::size_t i = 0; i < input.size(); ++i)
-        output[i] = classify(f, input[i]);
+    detail::classify_range(f, input, output);
     return true;
 }
 // Opt-in parallel overloads. The whole-batch contract is checked first, then
@@ -135,8 +248,8 @@ template <floating T, class Shape>
         return false;
     parallel_for(output.size(), workers, sizeof(containment), [&](std::size_t begin,
                                                                   std::size_t end) {
-        for (std::size_t i = begin; i < end; ++i)
-            output[i] = classify(f, input[i]);
+        detail::classify_range(f, input.subspan(begin, end - begin),
+                               output.subspan(begin, end - begin));
     });
     return true;
 }
