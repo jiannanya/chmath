@@ -1,0 +1,238 @@
+#include "test.hpp"
+#include <chmath/chmath.hpp>
+
+using namespace chm;
+namespace iteration_hotpaths {
+template <floating T, std::size_t N, std::size_t M> void solves() {
+    const T tolerance = std::same_as<T, float> ? T(4e-4) : T(4e-12);
+    for (int trial = 0; trial < 12; ++trial) {
+        mat<T, N, N> a;
+        mat<T, N, M> expected;
+        for (T &v : a.elements)
+            v = test::sample<T>(T(-1), T(1));
+        for (T &v : expected.elements)
+            v = test::sample<T>(T(-1), T(1));
+        for (std::size_t i = 0; i < N; ++i)
+            a(i, i) += T(N);
+        for (std::size_t j = 0; j < N; ++j)
+            std::swap(a(0, j), a(N - 1, j));
+        for (T scale : {std::numeric_limits<T>::min() * T(16), T(1),
+                        std::numeric_limits<T>::max() / T(N * N * 64)}) {
+            const auto scaled = a * scale;
+            const auto lu = factor_lu(scaled);
+            CHECK(lu);
+            const auto rhs = scaled * expected;
+            NEAR(lu->solve(rhs), expected, tolerance);
+            NEAR(lu->solve(rhs.column(0)), expected.column(0), tolerance);
+        }
+    }
+}
+template <floating T, std::size_t Degree> void curves() {
+    const T tolerance = std::same_as<T, float> ? T(2e-4) : T(2e-12);
+    bezier<T, 3, Degree> curve;
+    for (auto &p : curve.control)
+        p = {test::sample<T>(), test::sample<T>(), test::sample<T>()};
+    for (int step = 0; step <= 100; ++step) {
+        const T t = T(step) / T(100);
+        // Independent Bernstein evaluation, accumulated in extended precision.
+        vec<long double, 3> expected;
+        long double binomial = 1;
+        for (std::size_t i = 0; i <= Degree; ++i) {
+            const long double weight = binomial * std::pow(static_cast<long double>(t), int(i)) *
+                std::pow(1 - static_cast<long double>(t), int(Degree - i));
+            for (std::size_t j = 0; j < 3; ++j)
+                expected[j] += static_cast<long double>(curve.control[i][j]) * weight;
+            if (i < Degree)
+                binomial *= static_cast<long double>(Degree - i) / static_cast<long double>(i + 1);
+        }
+        const auto sample = curve.evaluate_with_derivative(t);
+        NEAR(curve.evaluate(t), (vec<T, 3>{expected}), tolerance);
+        NEAR(sample.position, (vec<T, 3>{expected}), tolerance);
+        NEAR(sample.derivative, curve.derivative().evaluate(t), tolerance);
+        const auto halves = curve.split(t);
+        for (T local : {T(0), T(0.37), T(1)}) {
+            NEAR(halves.first.evaluate(local), curve.evaluate(t * local), tolerance);
+            NEAR(halves.second.evaluate(local),
+                 curve.evaluate(t + (T(1) - t) * local), tolerance);
+        }
+    }
+    CHECK(curve.evaluate(T(0)) == curve.control[0]);
+    CHECK(curve.evaluate(T(1)) == curve.control[Degree]);
+    for (T t : {T(-0.25), T(1.25)}) {
+        auto work = curve.control;
+        for (std::size_t k = Degree; k > 0; --k)
+            for (std::size_t i = 0; i < k; ++i)
+                work[i] = lerp(work[i], work[i + 1], t);
+        NEAR(curve.evaluate(t), work[0], tolerance);
+        const auto halves = curve.split(t);
+        NEAR(halves.first.control[Degree], work[0], tolerance);
+        NEAR(halves.second.control[0], work[0], tolerance);
+    }
+    const T huge = std::numeric_limits<T>::max() * T(0.75);
+    for (std::size_t i = 0; i <= Degree; ++i)
+        curve.control[i] = vec<T, 3>{i % 2 == 0 ? huge : -huge};
+    for (T t : {T(0), T(0.1), T(0.5), T(0.9), T(1)}) {
+        const T expected = T(huge * std::pow(T(1) - T(2) * t, int(Degree)));
+        CHECK(is_finite(curve.evaluate(t)));
+        NEAR(curve.evaluate(t) / huge, (vec<T, 3>{expected / huge}), tolerance);
+        const auto halves = curve.split(t);
+        NEAR(halves.first.evaluate(T(0.5)) / huge,
+             curve.evaluate(t / T(2)) / huge, tolerance);
+        NEAR(halves.second.evaluate(T(0.5)) / huge,
+             curve.evaluate((T(1) + t) / T(2)) / huge, tolerance);
+    }
+}
+} // namespace iteration_hotpaths
+CH_TEST(iteration_lu_column_solves_float) {
+    iteration_hotpaths::solves<float, 16, 1>();
+    iteration_hotpaths::solves<float, 17, 3>();
+    iteration_hotpaths::solves<float, 32, 7>();
+}
+CH_TEST(iteration_lu_column_solves_double) {
+    iteration_hotpaths::solves<double, 16, 3>();
+    iteration_hotpaths::solves<double, 32, 17>();
+    iteration_hotpaths::solves<long double, 17, 3>();
+}
+CH_TEST(iteration_lu_overflow_order_fallback) {
+    const auto check = []<std::size_t N>() {
+        lu_factorization<double, N> lu;
+        lu.factors = mat<double, N, N>::identity();
+        for (std::size_t i = 0; i < N; ++i)
+            lu.permutation[i] = i;
+        lu.factors(0, 1) = lu.factors(0, 2) = 1e308;
+        lu.factors(0, 3) = -1e308;
+        vec<double, N> b{1};
+        b[0] = 1e308;
+        auto expected = vec<double, N>{1};
+        expected[0] = 0;
+        CHECK(lu.solve(b) == expected);
+        mat<double, N, 3> rhs;
+        for (std::size_t j = 0; j < 3; ++j)
+            rhs.set_column(j, b);
+        const auto result = lu.solve(rhs);
+        for (std::size_t j = 0; j < 3; ++j)
+            CHECK(result.column(j) == expected);
+    };
+    check.template operator()<16>();
+    check.template operator()<32>();
+    constexpr auto identity = factor_lu(mat<double, 17, 17>::identity());
+    static_assert(identity->solve(mat<double, 17, 17>::identity()) == mat<double, 17, 17>::identity());
+    constexpr auto identity32 = factor_lu(mat<double, 32, 32>::identity());
+    static_assert(identity32->solve(vec<double, 32>{1}) == vec<double, 32>{1});
+    // Exercise all columns, a nontrivial permutation, subnormal pivots and
+    // pivots whose reciprocal is not representable, with an exact known solve.
+    lu_factorization<double, 32> diagonal;
+    vec<double, 32> rhs, expected;
+    const std::array<double, 4> scales{std::numeric_limits<double>::denorm_min() * 8,
+        std::numeric_limits<double>::min(), 1, std::numeric_limits<double>::max() / 2};
+    for (std::size_t i = 0; i < 32; ++i) {
+        diagonal.permutation[i] = (i + 7) % 32;
+        diagonal.factors(i, i) = scales[i % 4] * (i % 2 == 0 ? 1 : -1);
+        expected[i] = i % 3 == 0 ? -0.5 : 0.5;
+        rhs[diagonal.permutation[i]] = diagonal.factors(i, i) * expected[i];
+    }
+    CHECK(diagonal.solve(rhs) == expected);
+    CHECK((diagonal.solve(vec<double, 32>{}) == vec<double, 32>{}));
+}
+CH_TEST(iteration_eigen_extreme_tangent) {
+    mat2d a;
+    a(0, 0) = 1;
+    a(0, 1) = a(1, 0) = 1e-200;
+    const auto eigen = symmetric_eigen(a, 0.0);
+    CHECK(eigen && eigen->converged);
+    CHECK(eigen->vectors(0, 0) != 0);
+    NEAR(transpose(eigen->vectors) * eigen->vectors, mat2d::identity(), 1e-14);
+    for (double scale : {1e-200, 1.0, 1e200}) {
+        const auto result = symmetric_eigen(mat3d::from_rows(
+            {vec3d{2, 1, 0}, vec3d{1, 2, 0}, vec3d{0, 0, 4}}) * scale);
+        CHECK(result && result->converged);
+        NEAR(result->values / scale, vec3d{1, 3, 4}, 1e-12);
+    }
+}
+CH_TEST(iteration_bezier_bounded_float) {
+    iteration_hotpaths::curves<float, 4>();
+    iteration_hotpaths::curves<float, 8>();
+    iteration_hotpaths::curves<float, 16>();
+}
+CH_TEST(iteration_bezier_bounded_double) {
+    iteration_hotpaths::curves<double, 5>();
+    iteration_hotpaths::curves<double, 16>();
+    iteration_hotpaths::curves<double, 32>();
+    constexpr auto curve = [] {
+        bezier<double, 2, 5> c;
+        for (std::size_t i = 0; i < 6; ++i)
+            c.control[i] = vec2d{double(i), double(i) * 2};
+        return c;
+    }();
+    static_assert(curve.evaluate(0.5) == vec2d{2.5, 5});
+}
+CH_TEST(iteration_matmul_tile_tail) {
+    mat<double, 65, 67> a;
+    mat<double, 67, 7> b;
+    for (double &v : a.elements)
+        v = test::sample<double>();
+    for (double &v : b.elements)
+        v = test::sample<double>();
+    const auto product = a * b;
+    for (std::size_t i = 0; i < 65; ++i)
+        for (std::size_t j = 0; j < 7; ++j) {
+            long double expected{};
+            for (std::size_t k = 0; k < 67; ++k)
+                expected += static_cast<long double>(a(i, k)) * b(k, j);
+            NEAR(product(i, j), double(expected), 2e-12);
+        }
+    constexpr auto identity = mat<double, 65, 65>::identity();
+    constexpr auto column = [] {
+        mat<double, 65, 1> result;
+        for (std::size_t i = 0; i < 65; ++i)
+            result(i, 0) = double(i);
+        return result;
+    }();
+    static_assert(identity * column == column);
+}
+CH_TEST(iteration_single_span_spline) {
+    bezier<double, 3, 8> curve;
+    for (std::size_t i = 0; i < curve.control.size(); ++i)
+        curve.control[i] = vec3d{double(i), double(i % 3), -double(i)};
+    std::array<double, 9> weights;
+    weights.fill(1);
+    for (double radius : {1.0, 1e-200, 1e308}) {
+        std::array<double, 18> knots;
+        std::fill_n(knots.begin(), 9, -radius);
+        std::fill_n(knots.begin() + 9, 9, radius);
+        const auto spline = bspline_view<double, 3, 8>::create(curve.control, knots);
+        const auto rational = nurbs_view<double, 3, 8>::create(curve.control, weights, knots);
+        CHECK(spline && rational);
+        for (double t : {0.0, 0.1, 0.5, 0.9, 1.0}) {
+            const double u = (2 * t - 1) * radius;
+            const auto value = spline->evaluate(u), projected = rational->evaluate(u);
+            const auto derivative = spline->derivative(u);
+            CHECK(value && projected && derivative);
+            NEAR(*value, curve.evaluate(t), 2e-12);
+            NEAR(*projected, curve.evaluate(t), 2e-12);
+            NEAR(*derivative * radius, curve.derivative().evaluate(t) / 2.0, 2e-12);
+        }
+    }
+    // The same number of knots is insufficient: an unclamped cubic span is
+    // a uniform B-spline, whose value at u=3 uses weights 1/6, 4/6, 1/6, 0.
+    const std::array<vec2d, 4> control{vec2d{6, 0}, vec2d{0, 6}, vec2d{12, 12}, vec2d{99, 99}};
+    const std::array<double, 8> knots{0, 1, 2, 3, 4, 5, 6, 7};
+    const auto uniform = bspline_view<double, 2, 3>::create(control, knots);
+    CHECK(uniform);
+    NEAR(*uniform->evaluate(3), vec2d{3, 6}, 2e-12);
+}
+CH_TEST(iteration_qr_pivot_column) {
+    auto diagonal = mat<double, 17, 17>::identity() * (std::numeric_limits<double>::max() * 0.75);
+    const auto large = factor_qr(diagonal);
+    CHECK(large);
+    NEAR(large->q * (large->r / diagonal(0, 0)), (mat<double, 17, 17>::identity()), 2e-12);
+    mat<double, 9, 3> rank_deficient;
+    for (std::size_t i = 0; i < 9; ++i) {
+        rank_deficient(i, 1) = double(i + 1);
+        rank_deficient(i, 2) = double(i % 3);
+    }
+    const auto qr = factor_qr(rank_deficient);
+    CHECK(qr);
+    NEAR(qr->q * qr->r, rank_deficient, 2e-12);
+    NEAR(transpose(qr->q) * qr->q, (mat<double, 9, 9>::identity()), 2e-12);
+}

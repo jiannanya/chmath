@@ -1,0 +1,2773 @@
+{
+  "date": "2026-11-30",
+  "baseline_commit": "464d3b9",
+  "cpu": "Apple M4 Max",
+  "compiler": "Apple clang version 17.0.0 (clang-1700.6.4.2)",
+  "flags": "-O3 -DNDEBUG -std=c++20; ARM64 NEON / SIMD OFF / x86_64 SSE2",
+  "notes": [
+    "x86_64 binaries execute under Rosetta, not on native x86 hardware.",
+    "Core, extended and parallel benchmarks exercise unchanged kernels; measured before the final large-dimension cutoff adjustment.",
+    "System load and binary layout can affect timings; unchanged-kernel differences are not attributed to these optimizations."
+  ],
+  "benchmarks": {
+    "arm": {
+      "environment": {
+        "platform": "macOS-26.1-arm64-arm-64bit",
+        "machine": "arm64",
+        "executables": {
+          "before": "/Users/cc/ai/chmath/build/performance-20261130/before/chmath_bench_hotspots",
+          "after": "/Users/cc/ai/chmath/build/release/chmath_bench_hotspots"
+        },
+        "count": 65536,
+        "repeats": 7
+      },
+      "comparison": {
+        "AoS float transform": {
+          "before_ns": 0.339,
+          "after_ns": 0.342,
+          "speedup": 0.9912280701754386,
+          "time_reduction_percent": -0.8849557522123901,
+          "before_samples": [
+            0.344,
+            0.348,
+            0.339,
+            0.339,
+            0.339,
+            0.339,
+            0.335
+          ],
+          "after_samples": [
+            0.355,
+            0.341,
+            0.34,
+            0.344,
+            0.342,
+            0.342,
+            0.336
+          ]
+        },
+        "AoS float normalize": {
+          "before_ns": 0.618,
+          "after_ns": 0.614,
+          "speedup": 1.006514657980456,
+          "time_reduction_percent": 0.6472491909385119,
+          "before_samples": [
+            0.623,
+            0.618,
+            0.618,
+            0.614,
+            0.618,
+            0.614,
+            0.606
+          ],
+          "after_samples": [
+            0.627,
+            0.615,
+            0.614,
+            0.622,
+            0.613,
+            0.614,
+            0.605
+          ]
+        },
+        "AoS float normalize mixed": {
+          "before_ns": 0.761,
+          "after_ns": 0.762,
+          "speedup": 0.9986876640419947,
+          "time_reduction_percent": -0.1314060446780553,
+          "before_samples": [
+            0.761,
+            0.763,
+            0.767,
+            0.772,
+            0.76,
+            0.76,
+            0.751
+          ],
+          "after_samples": [
+            0.771,
+            0.772,
+            0.764,
+            0.76,
+            0.76,
+            0.762,
+            0.754
+          ]
+        },
+        "AoS double transform": {
+          "before_ns": 0.68,
+          "after_ns": 0.679,
+          "speedup": 1.0014727540500736,
+          "time_reduction_percent": 0.14705882352941188,
+          "before_samples": [
+            0.691,
+            0.69,
+            0.68,
+            0.679,
+            0.679,
+            0.68,
+            0.672
+          ],
+          "after_samples": [
+            0.668,
+            0.693,
+            0.681,
+            0.679,
+            0.679,
+            0.68,
+            0.672
+          ]
+        },
+        "AoS double normalize": {
+          "before_ns": 0.774,
+          "after_ns": 0.773,
+          "speedup": 1.001293661060802,
+          "time_reduction_percent": 0.12919896640826883,
+          "before_samples": [
+            0.785,
+            0.73,
+            0.774,
+            0.781,
+            0.773,
+            0.777,
+            0.763
+          ],
+          "after_samples": [
+            0.783,
+            0.747,
+            0.773,
+            0.785,
+            0.773,
+            0.774,
+            0.765
+          ]
+        },
+        "AoS double normalize mixed": {
+          "before_ns": 0.883,
+          "after_ns": 0.894,
+          "speedup": 0.9876957494407159,
+          "time_reduction_percent": -1.2457531143827871,
+          "before_samples": [
+            0.883,
+            0.87,
+            0.842,
+            0.897,
+            0.884,
+            0.892,
+            0.875
+          ],
+          "after_samples": [
+            0.898,
+            0.899,
+            0.892,
+            0.894,
+            0.894,
+            0.885,
+            0.885
+          ]
+        },
+        "least squares double 4x2": {
+          "before_ns": 59.977,
+          "after_ns": 61.727,
+          "speedup": 0.9716493592755197,
+          "time_reduction_percent": -2.9177851509745403,
+          "before_samples": [
+            60.248,
+            59.977,
+            53.779,
+            60.696,
+            60.927,
+            59.516,
+            59.109
+          ],
+          "after_samples": [
+            62.419,
+            62.717,
+            61.795,
+            60.099,
+            61.727,
+            61.605,
+            60.71
+          ]
+        },
+        "least squares float 8x3": {
+          "before_ns": 150.947,
+          "after_ns": 117.283,
+          "speedup": 1.28703222120853,
+          "time_reduction_percent": 22.30186754291241,
+          "before_samples": [
+            152.629,
+            153.32,
+            150.947,
+            152.316,
+            150.065,
+            150.024,
+            148.41
+          ],
+          "after_samples": [
+            117.961,
+            119.887,
+            117.283,
+            117.337,
+            116.808,
+            116.713,
+            116.062
+          ]
+        },
+        "least squares double 32x4": {
+          "before_ns": 676.324,
+          "after_ns": 553.399,
+          "speedup": 1.2221272535729193,
+          "time_reduction_percent": 18.175460282349874,
+          "before_samples": [
+            612.44,
+            682.617,
+            676.324,
+            686.618,
+            679.81,
+            676.188,
+            671.359
+          ],
+          "after_samples": [
+            511.664,
+            561.388,
+            553.399,
+            555.366,
+            553.494,
+            552.694,
+            547.241
+          ]
+        },
+        "least squares double 64x8": {
+          "before_ns": 3049.344,
+          "after_ns": 2598.728,
+          "speedup": 1.1733986781225276,
+          "time_reduction_percent": 14.777473450027284,
+          "before_samples": [
+            3044.312,
+            3061.523,
+            3049.344,
+            2992.323,
+            3055.461,
+            3056.925,
+            3007.066
+          ],
+          "after_samples": [
+            2591.105,
+            2617.879,
+            2598.728,
+            2599.04,
+            2600.64,
+            2589.898,
+            2568.115
+          ]
+        },
+        "QR double 8x3": {
+          "before_ns": 217.502,
+          "after_ns": 186.578,
+          "speedup": 1.1657430136457674,
+          "time_reduction_percent": 14.217800296089234,
+          "before_samples": [
+            218.018,
+            221.042,
+            216.58,
+            219.198,
+            217.407,
+            217.502,
+            216.81
+          ],
+          "after_samples": [
+            181.057,
+            189.819,
+            187.812,
+            170.776,
+            178.548,
+            187.568,
+            186.578
+          ]
+        },
+        "QR double 32x4": {
+          "before_ns": 2624.2,
+          "after_ns": 2508.952,
+          "speedup": 1.0459347169654898,
+          "time_reduction_percent": 4.39173843457052,
+          "before_samples": [
+            2629.951,
+            2649.157,
+            2620.09,
+            2647.963,
+            2624.2,
+            2592.285,
+            2576.511
+          ],
+          "after_samples": [
+            2419.786,
+            2512.6,
+            2531.019,
+            2449.436,
+            2514.174,
+            2508.952,
+            2430.99
+          ]
+        },
+        "LU double 8x8": {
+          "before_ns": 119.452,
+          "after_ns": 122.464,
+          "speedup": 0.9754050169845833,
+          "time_reduction_percent": -2.5215149181261096,
+          "before_samples": [
+            119.452,
+            113.241,
+            120.239,
+            119.235,
+            121.053,
+            118.761,
+            127.455
+          ],
+          "after_samples": [
+            121.04,
+            119.724,
+            123.182,
+            123.142,
+            122.464,
+            120.795,
+            127.428
+          ]
+        },
+        "LU double 16x16": {
+          "before_ns": 544.691,
+          "after_ns": 545.207,
+          "speedup": 0.9990535704787357,
+          "time_reduction_percent": -0.0947326098650359,
+          "before_samples": [
+            545.749,
+            560.94,
+            544.691,
+            542.833,
+            544.189,
+            537.652,
+            575.141
+          ],
+          "after_samples": [
+            572.74,
+            544.284,
+            553.589,
+            521.81,
+            559.421,
+            545.207,
+            543.986
+          ]
+        },
+        "LU double 32x32": {
+          "before_ns": 2918.755,
+          "after_ns": 2636.244,
+          "speedup": 1.1071642078654327,
+          "time_reduction_percent": 9.679161149188609,
+          "before_samples": [
+            2915.853,
+            2935.533,
+            2890.72,
+            2917.196,
+            2918.755,
+            2947.225,
+            2941.312
+          ],
+          "after_samples": [
+            2610.134,
+            2596.829,
+            2611.491,
+            2666.721,
+            2636.244,
+            2678.806,
+            2682.916
+          ]
+        },
+        "matvec double 4x4": {
+          "before_ns": 1.601,
+          "after_ns": 1.614,
+          "speedup": 0.9919454770755886,
+          "time_reduction_percent": -0.8119925046845798,
+          "before_samples": [
+            1.601,
+            1.573,
+            1.601,
+            1.614,
+            1.601,
+            1.587,
+            1.628
+          ],
+          "after_samples": [
+            1.628,
+            1.628,
+            1.601,
+            1.628,
+            1.587,
+            1.601,
+            1.614
+          ]
+        },
+        "Cholesky double 4x4": {
+          "before_ns": 18.528,
+          "after_ns": 18.69,
+          "speedup": 0.9913322632423754,
+          "time_reduction_percent": -0.8743523316062316,
+          "before_samples": [
+            19.111,
+            16.384,
+            18.487,
+            18.568,
+            18.351,
+            18.528,
+            18.812
+          ],
+          "after_samples": [
+            18.5,
+            18.636,
+            18.717,
+            19.07,
+            18.69,
+            19.043,
+            18.012
+          ]
+        },
+        "matvec double 8x8": {
+          "before_ns": 6.226,
+          "after_ns": 6.226,
+          "speedup": 1.0,
+          "time_reduction_percent": 0.0,
+          "before_samples": [
+            6.673,
+            5.981,
+            6.226,
+            6.226,
+            6.592,
+            6.117,
+            6.714
+          ],
+          "after_samples": [
+            6.226,
+            6.239,
+            6.185,
+            6.728,
+            6.171,
+            7.053,
+            6.063
+          ]
+        },
+        "Cholesky double 8x8": {
+          "before_ns": 150.865,
+          "after_ns": 184.638,
+          "speedup": 0.8170853237145117,
+          "time_reduction_percent": -22.386239353063996,
+          "before_samples": [
+            150.865,
+            141.642,
+            152.94,
+            151.544,
+            148.071,
+            149.129,
+            156.996
+          ],
+          "after_samples": [
+            179.633,
+            190.85,
+            170.301,
+            184.638,
+            191.339,
+            187.419,
+            176.894
+          ]
+        },
+        "matvec double 16x16": {
+          "before_ns": 23.831,
+          "after_ns": 23.899,
+          "speedup": 0.997154692664965,
+          "time_reduction_percent": -0.2853426209559036,
+          "before_samples": [
+            23.831,
+            22.814,
+            23.329,
+            23.844,
+            24.183,
+            23.397,
+            23.831
+          ],
+          "after_samples": [
+            23.926,
+            24.427,
+            23.004,
+            23.844,
+            23.899,
+            24.129,
+            23.342
+          ]
+        },
+        "Cholesky double 16x16": {
+          "before_ns": 1032.199,
+          "after_ns": 1060.194,
+          "speedup": 0.9735944553543975,
+          "time_reduction_percent": -2.71217081202364,
+          "before_samples": [
+            918.321,
+            921.536,
+            1032.199,
+            1025.675,
+            1051.785,
+            1033.434,
+            1060.71
+          ],
+          "after_samples": [
+            1002.523,
+            1060.194,
+            1085.693,
+            1059.367,
+            1090.332,
+            1072.171,
+            1027.954
+          ]
+        },
+        "matvec double 32x32": {
+          "before_ns": 135.173,
+          "after_ns": 84.066,
+          "speedup": 1.6079390003092808,
+          "time_reduction_percent": 37.80858603419322,
+          "before_samples": [
+            137.492,
+            135.227,
+            134.996,
+            135.173,
+            135.064,
+            134.521,
+            136.597
+          ],
+          "after_samples": [
+            84.066,
+            84.093,
+            85.368,
+            86.344,
+            83.957,
+            83.509,
+            80.946
+          ]
+        },
+        "Cholesky double 32x32": {
+          "before_ns": 4391.371,
+          "after_ns": 3789.334,
+          "speedup": 1.158876731372848,
+          "time_reduction_percent": 13.709545378880541,
+          "before_samples": [
+            4404.934,
+            4384.617,
+            4403.754,
+            4378.228,
+            4391.371,
+            4311.225,
+            4468.058
+          ],
+          "after_samples": [
+            3783.936,
+            3833.944,
+            3854.479,
+            3732.734,
+            3789.334,
+            3818.766,
+            3704.088
+          ]
+        },
+        "matvec float 16x16": {
+          "before_ns": 12.56,
+          "after_ns": 12.465,
+          "speedup": 1.0076213397513036,
+          "time_reduction_percent": 0.7563694267515975,
+          "before_samples": [
+            12.424,
+            12.6,
+            12.56,
+            12.56,
+            12.763,
+            12.424,
+            12.465
+          ],
+          "after_samples": [
+            12.465,
+            12.736,
+            12.546,
+            11.922,
+            12.709,
+            12.451,
+            12.261
+          ]
+        },
+        "Cholesky float 16x16": {
+          "before_ns": 781.874,
+          "after_ns": 918.891,
+          "speedup": 0.8508887343547821,
+          "time_reduction_percent": -17.52417908767908,
+          "before_samples": [
+            781.874,
+            774.4,
+            930.149,
+            765.015,
+            912.747,
+            762.085,
+            902.588
+          ],
+          "after_samples": [
+            921.563,
+            897.393,
+            890.679,
+            933.187,
+            959.364,
+            918.891,
+            873.685
+          ]
+        },
+        "matvec float 32x32": {
+          "before_ns": 42.168,
+          "after_ns": 42.318,
+          "speedup": 0.9964554090457961,
+          "time_reduction_percent": -0.35571997723391807,
+          "before_samples": [
+            42.372,
+            43.416,
+            41.979,
+            42.793,
+            42.168,
+            41.314,
+            40.554
+          ],
+          "after_samples": [
+            42.738,
+            42.006,
+            43.471,
+            42.955,
+            42.318,
+            41.789,
+            41.111
+          ]
+        },
+        "Cholesky float 32x32": {
+          "before_ns": 3952.732,
+          "after_ns": 2988.078,
+          "speedup": 1.3228342767491343,
+          "time_reduction_percent": 24.404740822297082,
+          "before_samples": [
+            3952.732,
+            3915.568,
+            4115.574,
+            4005.71,
+            3934.706,
+            3884.074,
+            3999.241
+          ],
+          "after_samples": [
+            2985.501,
+            2959.432,
+            3010.837,
+            3020.25,
+            3006.443,
+            2979.465,
+            2988.078
+          ]
+        },
+        "frustum AABB mixed": {
+          "before_ns": 11.944,
+          "after_ns": 11.933,
+          "speedup": 1.0009218134584765,
+          "time_reduction_percent": 0.09209645010047729,
+          "before_samples": [
+            11.944,
+            12.094,
+            11.96,
+            11.882,
+            11.962,
+            11.851,
+            11.878
+          ],
+          "after_samples": [
+            11.917,
+            11.939,
+            11.973,
+            11.915,
+            11.941,
+            11.933,
+            11.804
+          ]
+        },
+        "frustum AABB inside": {
+          "before_ns": 9.833,
+          "after_ns": 9.824,
+          "speedup": 1.0009161237785016,
+          "time_reduction_percent": 0.09152852639072857,
+          "before_samples": [
+            9.934,
+            9.82,
+            9.833,
+            9.845,
+            9.914,
+            9.734,
+            9.61
+          ],
+          "after_samples": [
+            9.814,
+            9.892,
+            9.963,
+            9.824,
+            9.821,
+            9.833,
+            9.618
+          ]
+        },
+        "frustum AABB crossing": {
+          "before_ns": 9.817,
+          "after_ns": 9.87,
+          "speedup": 0.994630192502533,
+          "time_reduction_percent": -0.5398798003463283,
+          "before_samples": [
+            9.801,
+            9.817,
+            9.834,
+            9.849,
+            9.903,
+            9.692,
+            9.713
+          ],
+          "after_samples": [
+            9.888,
+            9.87,
+            9.878,
+            9.954,
+            9.837,
+            9.819,
+            9.617
+          ]
+        }
+      }
+    },
+    "scalar": {
+      "environment": {
+        "platform": "macOS-26.1-arm64-arm-64bit",
+        "machine": "arm64",
+        "executables": {
+          "before": "/Users/cc/ai/chmath/build/performance-20261130/before/hotspots-scalar",
+          "after": "/Users/cc/ai/chmath/build/scalar/chmath_bench_hotspots"
+        },
+        "count": 65536,
+        "repeats": 5
+      },
+      "comparison": {
+        "AoS float transform": {
+          "before_ns": 0.335,
+          "after_ns": 0.334,
+          "speedup": 1.0029940119760479,
+          "time_reduction_percent": 0.2985074626865674,
+          "before_samples": [
+            0.34,
+            0.334,
+            0.335,
+            0.338,
+            0.333
+          ],
+          "after_samples": [
+            0.334,
+            0.334,
+            0.335,
+            0.335,
+            0.334
+          ]
+        },
+        "AoS float normalize": {
+          "before_ns": 1.252,
+          "after_ns": 1.251,
+          "speedup": 1.0007993605115908,
+          "time_reduction_percent": 0.07987220447285238,
+          "before_samples": [
+            1.252,
+            1.251,
+            1.26,
+            1.252,
+            1.235
+          ],
+          "after_samples": [
+            1.244,
+            1.251,
+            1.252,
+            1.258,
+            1.251
+          ]
+        },
+        "AoS float normalize mixed": {
+          "before_ns": 1.252,
+          "after_ns": 1.252,
+          "speedup": 1.0,
+          "time_reduction_percent": 0.0,
+          "before_samples": [
+            1.256,
+            1.259,
+            1.251,
+            1.252,
+            1.232
+          ],
+          "after_samples": [
+            1.252,
+            1.252,
+            1.257,
+            1.256,
+            1.251
+          ]
+        },
+        "AoS double transform": {
+          "before_ns": 0.671,
+          "after_ns": 0.671,
+          "speedup": 1.0,
+          "time_reduction_percent": 0.0,
+          "before_samples": [
+            0.671,
+            0.672,
+            0.671,
+            0.671,
+            0.672
+          ],
+          "after_samples": [
+            0.682,
+            0.67,
+            0.671,
+            0.681,
+            0.67
+          ]
+        },
+        "AoS double normalize": {
+          "before_ns": 1.026,
+          "after_ns": 1.025,
+          "speedup": 1.0009756097560976,
+          "time_reduction_percent": 0.09746588693958205,
+          "before_samples": [
+            1.026,
+            1.025,
+            1.026,
+            1.029,
+            1.021
+          ],
+          "after_samples": [
+            1.025,
+            1.027,
+            1.027,
+            1.025,
+            1.012
+          ]
+        },
+        "AoS double normalize mixed": {
+          "before_ns": 1.022,
+          "after_ns": 1.023,
+          "speedup": 0.9990224828934507,
+          "time_reduction_percent": -0.09784735812131995,
+          "before_samples": [
+            1.022,
+            1.028,
+            1.021,
+            1.022,
+            1.014
+          ],
+          "after_samples": [
+            1.029,
+            1.022,
+            1.023,
+            1.024,
+            1.021
+          ]
+        },
+        "least squares double 4x2": {
+          "before_ns": 60.289,
+          "after_ns": 60.927,
+          "speedup": 0.9895284520819998,
+          "time_reduction_percent": -1.0582361624840322,
+          "before_samples": [
+            59.163,
+            60.33,
+            60.588,
+            60.289,
+            60.086
+          ],
+          "after_samples": [
+            61.049,
+            60.384,
+            60.927,
+            61.13,
+            60.764
+          ]
+        },
+        "least squares float 8x3": {
+          "before_ns": 148.465,
+          "after_ns": 116.089,
+          "speedup": 1.278889472732128,
+          "time_reduction_percent": 21.807159936685416,
+          "before_samples": [
+            145.426,
+            148.722,
+            148.234,
+            149.034,
+            148.465
+          ],
+          "after_samples": [
+            116.089,
+            116.143,
+            116.062,
+            115.75,
+            116.103
+          ]
+        },
+        "least squares double 32x4": {
+          "before_ns": 667.277,
+          "after_ns": 545.383,
+          "speedup": 1.2235016492996664,
+          "time_reduction_percent": 18.26737621707327,
+          "before_samples": [
+            651.326,
+            667.277,
+            668.118,
+            669.013,
+            666.802
+          ],
+          "after_samples": [
+            548.977,
+            544.176,
+            545.288,
+            545.383,
+            545.736
+          ]
+        },
+        "least squares double 64x8": {
+          "before_ns": 3007.053,
+          "after_ns": 2794.963,
+          "speedup": 1.0758829365540794,
+          "time_reduction_percent": 7.053084864151038,
+          "before_samples": [
+            2979.153,
+            3016.575,
+            3007.053,
+            3017.876,
+            2988.878
+          ],
+          "after_samples": [
+            2792.141,
+            2778.374,
+            2830.661,
+            2794.963,
+            2814.521
+          ]
+        },
+        "QR double 8x3": {
+          "before_ns": 216.96,
+          "after_ns": 187.921,
+          "speedup": 1.1545277004698784,
+          "time_reduction_percent": 13.384494837758119,
+          "before_samples": [
+            213.474,
+            216.96,
+            217.217,
+            216.458,
+            220.079
+          ],
+          "after_samples": [
+            186.483,
+            187.921,
+            188.911,
+            188.015,
+            185.574
+          ]
+        },
+        "QR double 32x4": {
+          "before_ns": 2571.248,
+          "after_ns": 2470.934,
+          "speedup": 1.0405976039829472,
+          "time_reduction_percent": 3.9013739631494064,
+          "before_samples": [
+            2571.248,
+            2568.888,
+            2580.01,
+            2472.331,
+            2585.137
+          ],
+          "after_samples": [
+            2479.696,
+            2463.623,
+            2493.042,
+            2470.934,
+            2470.12
+          ]
+        },
+        "LU double 8x8": {
+          "before_ns": 120.51,
+          "after_ns": 124.023,
+          "speedup": 0.971674608741927,
+          "time_reduction_percent": -2.9151107791884416,
+          "before_samples": [
+            123.454,
+            123.807,
+            120.51,
+            119.941,
+            120.144
+          ],
+          "after_samples": [
+            118.557,
+            126.139,
+            124.77,
+            122.925,
+            124.023
+          ]
+        },
+        "LU double 16x16": {
+          "before_ns": 543.796,
+          "after_ns": 548.611,
+          "speedup": 0.9912232893616789,
+          "time_reduction_percent": -0.8854423349932585,
+          "before_samples": [
+            543.796,
+            544.325,
+            538.262,
+            541.924,
+            574.042
+          ],
+          "after_samples": [
+            531.114,
+            575.738,
+            548.34,
+            548.611,
+            549.316
+          ]
+        },
+        "LU double 32x32": {
+          "before_ns": 2602.308,
+          "after_ns": 2629.286,
+          "speedup": 0.9897394197512176,
+          "time_reduction_percent": -1.0366951183334203,
+          "before_samples": [
+            2569.838,
+            3225.559,
+            2571.37,
+            2602.308,
+            2626.858
+          ],
+          "after_samples": [
+            2629.286,
+            2583.889,
+            2557.888,
+            2676.568,
+            2632.012
+          ]
+        },
+        "matvec double 4x4": {
+          "before_ns": 1.587,
+          "after_ns": 1.587,
+          "speedup": 1.0,
+          "time_reduction_percent": 0.0,
+          "before_samples": [
+            1.574,
+            1.628,
+            1.601,
+            1.574,
+            1.587
+          ],
+          "after_samples": [
+            1.587,
+            1.587,
+            1.587,
+            1.601,
+            1.587
+          ]
+        },
+        "Cholesky double 4x4": {
+          "before_ns": 19.084,
+          "after_ns": 18.324,
+          "speedup": 1.041475660336171,
+          "time_reduction_percent": 3.9823936281701844,
+          "before_samples": [
+            18.27,
+            19.151,
+            19.097,
+            19.084,
+            18.609
+          ],
+          "after_samples": [
+            18.419,
+            18.324,
+            18.256,
+            18.148,
+            18.908
+          ]
+        },
+        "matvec double 8x8": {
+          "before_ns": 6.931,
+          "after_ns": 7.012,
+          "speedup": 0.9884483742156304,
+          "time_reduction_percent": -1.1686625306593494,
+          "before_samples": [
+            6.117,
+            7.256,
+            6.931,
+            6.564,
+            6.958
+          ],
+          "after_samples": [
+            6.09,
+            7.216,
+            6.388,
+            7.012,
+            7.026
+          ]
+        },
+        "Cholesky double 8x8": {
+          "before_ns": 146.457,
+          "after_ns": 147.895,
+          "speedup": 0.9902768856283173,
+          "time_reduction_percent": -0.9818581563189309,
+          "before_samples": [
+            144.789,
+            150.838,
+            144.531,
+            146.756,
+            146.457
+          ],
+          "after_samples": [
+            133.775,
+            147.895,
+            148.695,
+            150.485,
+            146.186
+          ]
+        },
+        "matvec double 16x16": {
+          "before_ns": 23.261,
+          "after_ns": 23.438,
+          "speedup": 0.9924481611058964,
+          "time_reduction_percent": -0.7609303125403019,
+          "before_samples": [
+            23.18,
+            23.655,
+            23.288,
+            23.261,
+            23.166
+          ],
+          "after_samples": [
+            23.248,
+            23.641,
+            23.288,
+            23.478,
+            23.438
+          ]
+        },
+        "Cholesky double 16x16": {
+          "before_ns": 1048.069,
+          "after_ns": 1090.495,
+          "speedup": 0.9610947322087676,
+          "time_reduction_percent": -4.048015922615775,
+          "before_samples": [
+            1048.679,
+            1076.959,
+            1048.069,
+            1014.011,
+            1015.842
+          ],
+          "after_samples": [
+            1088.474,
+            1021.417,
+            1094.74,
+            1111.22,
+            1090.495
+          ]
+        },
+        "matvec double 32x32": {
+          "before_ns": 130.9,
+          "after_ns": 81.068,
+          "speedup": 1.6146938372724133,
+          "time_reduction_percent": 38.06875477463713,
+          "before_samples": [
+            130.9,
+            120.931,
+            131.66,
+            129.15,
+            132.473
+          ],
+          "after_samples": [
+            81.068,
+            81.421,
+            80.553,
+            80.566,
+            82.207
+          ]
+        },
+        "Cholesky double 32x32": {
+          "before_ns": 4231.716,
+          "after_ns": 3770.983,
+          "speedup": 1.1221784876781467,
+          "time_reduction_percent": 10.887616276706662,
+          "before_samples": [
+            4167.725,
+            5345.256,
+            4215.807,
+            4309.855,
+            4231.716
+          ],
+          "after_samples": [
+            3799.967,
+            3745.551,
+            3759.196,
+            3795.424,
+            3770.983
+          ]
+        },
+        "matvec float 16x16": {
+          "before_ns": 12.248,
+          "after_ns": 12.343,
+          "speedup": 0.9923033298225714,
+          "time_reduction_percent": -0.7756368386675428,
+          "before_samples": [
+            12.207,
+            11.827,
+            12.451,
+            12.41,
+            12.248
+          ],
+          "after_samples": [
+            12.343,
+            12.221,
+            12.6,
+            12.492,
+            12.302
+          ]
+        },
+        "Cholesky float 16x16": {
+          "before_ns": 792.643,
+          "after_ns": 755.33,
+          "speedup": 1.049399600174758,
+          "time_reduction_percent": 4.707415570439654,
+          "before_samples": [
+            727.417,
+            900.947,
+            898.397,
+            768.717,
+            792.643
+          ],
+          "after_samples": [
+            754.544,
+            881.388,
+            755.33,
+            915.69,
+            740.682
+          ]
+        },
+        "matvec float 32x32": {
+          "before_ns": 40.88,
+          "after_ns": 40.907,
+          "speedup": 0.9993399662649426,
+          "time_reduction_percent": -0.06604696673188336,
+          "before_samples": [
+            40.609,
+            42.209,
+            41.246,
+            40.88,
+            40.69
+          ],
+          "after_samples": [
+            40.907,
+            40.88,
+            40.826,
+            41.002,
+            40.975
+          ]
+        },
+        "Cholesky float 32x32": {
+          "before_ns": 3927.531,
+          "after_ns": 2980.604,
+          "speedup": 1.3176963461097146,
+          "time_reduction_percent": 24.10998156348098,
+          "before_samples": [
+            3831.597,
+            3946.072,
+            3837.212,
+            4033.149,
+            3927.531
+          ],
+          "after_samples": [
+            2989.814,
+            2968.207,
+            2980.604,
+            3008.667,
+            2957.52
+          ]
+        },
+        "frustum AABB mixed": {
+          "before_ns": 11.802,
+          "after_ns": 11.78,
+          "speedup": 1.001867572156197,
+          "time_reduction_percent": 0.18640908320623828,
+          "before_samples": [
+            11.499,
+            11.834,
+            11.802,
+            12.115,
+            11.683
+          ],
+          "after_samples": [
+            11.78,
+            11.748,
+            11.838,
+            11.814,
+            11.746
+          ]
+        },
+        "frustum AABB inside": {
+          "before_ns": 9.694,
+          "after_ns": 9.714,
+          "speedup": 0.997941115915174,
+          "time_reduction_percent": -0.20631318341241564,
+          "before_samples": [
+            9.684,
+            9.647,
+            9.71,
+            9.871,
+            9.694
+          ],
+          "after_samples": [
+            9.714,
+            9.703,
+            9.748,
+            9.687,
+            9.726
+          ]
+        },
+        "frustum AABB crossing": {
+          "before_ns": 9.712,
+          "after_ns": 9.715,
+          "speedup": 0.9996911991765312,
+          "time_reduction_percent": -0.030889621087315834,
+          "before_samples": [
+            9.702,
+            9.639,
+            9.712,
+            9.73,
+            9.714
+          ],
+          "after_samples": [
+            9.73,
+            9.71,
+            9.704,
+            9.72,
+            9.715
+          ]
+        }
+      }
+    },
+    "x86": {
+      "environment": {
+        "platform": "macOS-26.1-arm64-arm-64bit",
+        "machine": "arm64",
+        "executables": {
+          "before": "/Users/cc/ai/chmath/build/performance-20261130/before/hotspots-x86",
+          "after": "/Users/cc/ai/chmath/build/performance-20261130/x86/chmath_bench_hotspots"
+        },
+        "count": 65536,
+        "repeats": 5
+      },
+      "comparison": {
+        "AoS float transform": {
+          "before_ns": 1.08,
+          "after_ns": 1.082,
+          "speedup": 0.9981515711645101,
+          "time_reduction_percent": -0.18518518518518534,
+          "before_samples": [
+            1.083,
+            1.083,
+            1.079,
+            1.078,
+            1.08
+          ],
+          "after_samples": [
+            1.11,
+            1.066,
+            1.125,
+            1.082,
+            1.07
+          ]
+        },
+        "AoS float normalize": {
+          "before_ns": 0.878,
+          "after_ns": 0.879,
+          "speedup": 0.9988623435722411,
+          "time_reduction_percent": -0.11389521640091126,
+          "before_samples": [
+            0.876,
+            0.868,
+            0.879,
+            0.878,
+            0.88
+          ],
+          "after_samples": [
+            0.899,
+            0.858,
+            0.9,
+            0.879,
+            0.876
+          ]
+        },
+        "AoS float normalize mixed": {
+          "before_ns": 1.052,
+          "after_ns": 1.051,
+          "speedup": 1.0009514747859183,
+          "time_reduction_percent": 0.09505703422054296,
+          "before_samples": [
+            1.05,
+            1.048,
+            1.052,
+            1.053,
+            1.052
+          ],
+          "after_samples": [
+            1.067,
+            1.038,
+            1.074,
+            1.051,
+            1.049
+          ]
+        },
+        "AoS double transform": {
+          "before_ns": 1.147,
+          "after_ns": 1.161,
+          "speedup": 0.9879414298018949,
+          "time_reduction_percent": -1.2205754141238023,
+          "before_samples": [
+            1.147,
+            1.149,
+            1.148,
+            1.147,
+            1.147
+          ],
+          "after_samples": [
+            1.161,
+            1.149,
+            1.175,
+            1.163,
+            1.149
+          ]
+        },
+        "AoS double normalize": {
+          "before_ns": 0.884,
+          "after_ns": 0.888,
+          "speedup": 0.9954954954954955,
+          "time_reduction_percent": -0.4524886877828058,
+          "before_samples": [
+            0.883,
+            0.884,
+            0.887,
+            0.886,
+            0.882
+          ],
+          "after_samples": [
+            0.905,
+            0.882,
+            0.903,
+            0.885,
+            0.888
+          ]
+        },
+        "AoS double normalize mixed": {
+          "before_ns": 1.072,
+          "after_ns": 1.076,
+          "speedup": 0.9962825278810409,
+          "time_reduction_percent": -0.37313432835820926,
+          "before_samples": [
+            1.078,
+            1.072,
+            1.072,
+            1.07,
+            1.074
+          ],
+          "after_samples": [
+            1.1,
+            1.068,
+            1.09,
+            1.069,
+            1.076
+          ]
+        },
+        "least squares double 4x2": {
+          "before_ns": 87.999,
+          "after_ns": 86.683,
+          "speedup": 1.0151817542078607,
+          "time_reduction_percent": 1.4954715394492988,
+          "before_samples": [
+            87.769,
+            87.999,
+            88.203,
+            87.687,
+            88.135
+          ],
+          "after_samples": [
+            88.786,
+            87.782,
+            86.372,
+            86.466,
+            86.683
+          ]
+        },
+        "least squares float 8x3": {
+          "before_ns": 164.212,
+          "after_ns": 123.752,
+          "speedup": 1.3269442110026504,
+          "time_reduction_percent": 24.63888144593574,
+          "before_samples": [
+            164.714,
+            164.551,
+            163.276,
+            163.778,
+            164.212
+          ],
+          "after_samples": [
+            127.577,
+            122.884,
+            124.417,
+            123.752,
+            123.155
+          ]
+        },
+        "least squares double 32x4": {
+          "before_ns": 741.713,
+          "after_ns": 635.2,
+          "speedup": 1.1676841939546598,
+          "time_reduction_percent": 14.360406248778157,
+          "before_samples": [
+            741.713,
+            742.106,
+            742.255,
+            737.318,
+            740.736
+          ],
+          "after_samples": [
+            651.706,
+            635.2,
+            634.101,
+            644.531,
+            633.87
+          ]
+        },
+        "least squares double 64x8": {
+          "before_ns": 3482.123,
+          "after_ns": 3020.684,
+          "speedup": 1.1527597722899845,
+          "time_reduction_percent": 13.251657106885652,
+          "before_samples": [
+            3482.123,
+            3483.358,
+            3489.882,
+            3480.862,
+            3475.26
+          ],
+          "after_samples": [
+            3114.787,
+            2989.624,
+            3038.872,
+            3020.684,
+            2973.307
+          ]
+        },
+        "QR double 8x3": {
+          "before_ns": 276.408,
+          "after_ns": 221.49,
+          "speedup": 1.247947988622511,
+          "time_reduction_percent": 19.86845532690805,
+          "before_samples": [
+            276.408,
+            277.33,
+            276.72,
+            275.038,
+            267.117
+          ],
+          "after_samples": [
+            218.885,
+            221.49,
+            222.412,
+            229.872,
+            220.595
+          ]
+        },
+        "QR double 32x4": {
+          "before_ns": 2365.031,
+          "after_ns": 2281.047,
+          "speedup": 1.036818180423288,
+          "time_reduction_percent": 3.551073960552734,
+          "before_samples": [
+            2365.519,
+            2365.031,
+            2368.707,
+            2364.746,
+            2356.038
+          ],
+          "after_samples": [
+            2256.348,
+            2281.047,
+            2282.416,
+            2278.768,
+            2282.308
+          ]
+        },
+        "LU double 8x8": {
+          "before_ns": 147.461,
+          "after_ns": 147.542,
+          "speedup": 0.999451003781974,
+          "time_reduction_percent": -0.05492977804300042,
+          "before_samples": [
+            149.834,
+            145.955,
+            149.631,
+            147.461,
+            145.996
+          ],
+          "after_samples": [
+            144.897,
+            150.594,
+            147.542,
+            147.407,
+            148.315
+          ]
+        },
+        "LU double 16x16": {
+          "before_ns": 888.292,
+          "after_ns": 894.979,
+          "speedup": 0.992528316306863,
+          "time_reduction_percent": -0.752793000499837,
+          "before_samples": [
+            885.647,
+            888.292,
+            884.305,
+            889.988,
+            899.726
+          ],
+          "after_samples": [
+            873.549,
+            898.004,
+            894.979,
+            895.386,
+            891.805
+          ]
+        },
+        "LU double 32x32": {
+          "before_ns": 4670.776,
+          "after_ns": 4669.515,
+          "speedup": 1.000270049459098,
+          "time_reduction_percent": 0.026997655207603888,
+          "before_samples": [
+            4692.017,
+            4668.918,
+            4665.215,
+            4670.776,
+            4744.67
+          ],
+          "after_samples": [
+            4659.573,
+            4725.776,
+            4669.515,
+            4659.085,
+            4732.598
+          ]
+        },
+        "matvec double 4x4": {
+          "before_ns": 1.79,
+          "after_ns": 1.763,
+          "speedup": 1.015314804310834,
+          "time_reduction_percent": 1.5083798882681638,
+          "before_samples": [
+            1.79,
+            1.777,
+            1.79,
+            1.777,
+            1.818
+          ],
+          "after_samples": [
+            1.79,
+            1.614,
+            1.777,
+            1.6,
+            1.763
+          ]
+        },
+        "Cholesky double 4x4": {
+          "before_ns": 22.162,
+          "after_ns": 21.864,
+          "speedup": 1.0136297109403585,
+          "time_reduction_percent": 1.344643985199884,
+          "before_samples": [
+            21.973,
+            22.162,
+            22.597,
+            21.837,
+            22.312
+          ],
+          "after_samples": [
+            21.891,
+            21.864,
+            21.959,
+            21.797,
+            21.851
+          ]
+        },
+        "matvec double 8x8": {
+          "before_ns": 7.921,
+          "after_ns": 7.406,
+          "speedup": 1.0695382122603296,
+          "time_reduction_percent": 6.5017043302613375,
+          "before_samples": [
+            7.351,
+            8.07,
+            7.921,
+            7.446,
+            8.762
+          ],
+          "after_samples": [
+            7.392,
+            7.406,
+            7.541,
+            7.406,
+            7.65
+          ]
+        },
+        "Cholesky double 8x8": {
+          "before_ns": 213.637,
+          "after_ns": 212.999,
+          "speedup": 1.0029953192268508,
+          "time_reduction_percent": 0.29863740831410535,
+          "before_samples": [
+            213.637,
+            212.362,
+            213.854,
+            212.891,
+            219.401
+          ],
+          "after_samples": [
+            209.5,
+            212.999,
+            213.636,
+            213.162,
+            211.683
+          ]
+        },
+        "matvec double 16x16": {
+          "before_ns": 26.164,
+          "after_ns": 26.299,
+          "speedup": 0.9948667249705313,
+          "time_reduction_percent": -0.5159761504357055,
+          "before_samples": [
+            26.123,
+            26.109,
+            26.286,
+            26.164,
+            27.52
+          ],
+          "after_samples": [
+            26.299,
+            26.109,
+            26.964,
+            26.367,
+            26.286
+          ]
+        },
+        "Cholesky double 16x16": {
+          "before_ns": 1058.214,
+          "after_ns": 1208.265,
+          "speedup": 0.875812839070899,
+          "time_reduction_percent": -14.179646082928423,
+          "before_samples": [
+            1058.214,
+            1097.819,
+            1045.6,
+            1053.006,
+            1079.956
+          ],
+          "after_samples": [
+            1204.943,
+            1208.265,
+            1221.775,
+            1211.548,
+            1190.579
+          ]
+        },
+        "matvec double 32x32": {
+          "before_ns": 156.318,
+          "after_ns": 119.439,
+          "speedup": 1.3087684927033885,
+          "time_reduction_percent": 23.592292634245588,
+          "before_samples": [
+            154.351,
+            157.294,
+            156.169,
+            156.318,
+            161.621
+          ],
+          "after_samples": [
+            118.856,
+            120.632,
+            119.466,
+            119.439,
+            119.127
+          ]
+        },
+        "Cholesky double 32x32": {
+          "before_ns": 5026.123,
+          "after_ns": 4585.232,
+          "speedup": 1.096154567533333,
+          "time_reduction_percent": 8.7719898617682,
+          "before_samples": [
+            5012.709,
+            5073.595,
+            5074.924,
+            5026.123,
+            5015.191
+          ],
+          "after_samples": [
+            4574.015,
+            4576.904,
+            4669.244,
+            4598.226,
+            4585.232
+          ]
+        },
+        "matvec float 16x16": {
+          "before_ns": 13.075,
+          "after_ns": 13.143,
+          "speedup": 0.9948261431940956,
+          "time_reduction_percent": -0.5200764818355748,
+          "before_samples": [
+            13.034,
+            13.102,
+            12.98,
+            13.943,
+            13.075
+          ],
+          "after_samples": [
+            13.143,
+            13.17,
+            13.089,
+            13.062,
+            14.011
+          ]
+        },
+        "Cholesky float 16x16": {
+          "before_ns": 938.599,
+          "after_ns": 1008.911,
+          "speedup": 0.9303090163552584,
+          "time_reduction_percent": -7.491165023614973,
+          "before_samples": [
+            959.73,
+            904.188,
+            896.606,
+            962.267,
+            938.599
+          ],
+          "after_samples": [
+            881.971,
+            999.417,
+            1012.994,
+            1034.193,
+            1008.911
+          ]
+        },
+        "matvec float 32x32": {
+          "before_ns": 67.017,
+          "after_ns": 43.254,
+          "speedup": 1.5493827160493827,
+          "time_reduction_percent": 35.45816733067729,
+          "before_samples": [
+            67.396,
+            67.017,
+            67.071,
+            66.583,
+            66.949
+          ],
+          "after_samples": [
+            43.511,
+            43.701,
+            42.86,
+            43.254,
+            43.145
+          ]
+        },
+        "Cholesky float 32x32": {
+          "before_ns": 4279.256,
+          "after_ns": 4070.584,
+          "speedup": 1.051263405938804,
+          "time_reduction_percent": 4.8763616853023155,
+          "before_samples": [
+            4302.599,
+            4286.553,
+            4267.185,
+            4279.256,
+            4214.355
+          ],
+          "after_samples": [
+            4070.584,
+            4070.584,
+            4035.713,
+            4128.961,
+            3996.162
+          ]
+        },
+        "frustum AABB mixed": {
+          "before_ns": 14.967,
+          "after_ns": 14.932,
+          "speedup": 1.0023439592820789,
+          "time_reduction_percent": 0.2338477984900123,
+          "before_samples": [
+            15.012,
+            15.011,
+            14.964,
+            14.967,
+            14.883
+          ],
+          "after_samples": [
+            14.962,
+            14.836,
+            14.791,
+            14.993,
+            14.932
+          ]
+        },
+        "frustum AABB inside": {
+          "before_ns": 14.18,
+          "after_ns": 14.143,
+          "speedup": 1.0026161351905536,
+          "time_reduction_percent": 0.2609308885754516,
+          "before_samples": [
+            14.22,
+            14.18,
+            14.176,
+            14.189,
+            14.079
+          ],
+          "after_samples": [
+            14.122,
+            14.132,
+            14.186,
+            14.143,
+            14.161
+          ]
+        },
+        "frustum AABB crossing": {
+          "before_ns": 14.187,
+          "after_ns": 14.153,
+          "speedup": 1.0024023175298522,
+          "time_reduction_percent": 0.23965602311974993,
+          "before_samples": [
+            14.165,
+            14.187,
+            14.528,
+            14.195,
+            14.158
+          ],
+          "after_samples": [
+            14.145,
+            14.157,
+            14.139,
+            14.153,
+            14.198
+          ]
+        }
+      }
+    },
+    "core": {
+      "environment": {
+        "platform": "macOS-26.1-arm64-arm-64bit",
+        "machine": "arm64",
+        "executables": {
+          "before": "/Users/cc/ai/chmath/build/performance-20261130/before/chmath_bench",
+          "after": "/Users/cc/ai/chmath/build/release/chmath_bench"
+        },
+        "count": 65536,
+        "repeats": 7
+      },
+      "comparison": {
+        "baseline SoA transform": {
+          "before_ns": 0.42,
+          "after_ns": 0.424,
+          "speedup": 0.9905660377358491,
+          "time_reduction_percent": -0.9523809523809532,
+          "before_samples": [
+            0.422,
+            0.42,
+            0.42,
+            0.419,
+            0.418,
+            0.42,
+            0.584
+          ],
+          "after_samples": [
+            0.583,
+            0.579,
+            0.593,
+            0.42,
+            0.424,
+            0.418,
+            0.419
+          ]
+        },
+        "chmath SoA transform": {
+          "before_ns": 0.421,
+          "after_ns": 0.42,
+          "speedup": 1.0023809523809524,
+          "time_reduction_percent": 0.23752969121140163,
+          "before_samples": [
+            0.42,
+            0.42,
+            0.422,
+            0.421,
+            0.421,
+            0.421,
+            0.422
+          ],
+          "after_samples": [
+            0.663,
+            0.42,
+            0.42,
+            0.421,
+            0.418,
+            0.42,
+            0.422
+          ]
+        },
+        "chmath AoS transform": {
+          "before_ns": 0.358,
+          "after_ns": 0.356,
+          "speedup": 1.0056179775280898,
+          "time_reduction_percent": 0.5586592178770955,
+          "before_samples": [
+            0.358,
+            0.358,
+            0.358,
+            0.359,
+            0.404,
+            0.358,
+            0.357
+          ],
+          "after_samples": [
+            0.356,
+            0.355,
+            0.355,
+            0.356,
+            0.356,
+            0.358,
+            0.358
+          ]
+        },
+        "chmath SoA dot": {
+          "before_ns": 0.331,
+          "after_ns": 0.327,
+          "speedup": 1.0122324159021407,
+          "time_reduction_percent": 1.2084592145015116,
+          "before_samples": [
+            0.331,
+            0.334,
+            0.334,
+            0.33,
+            0.641,
+            0.327,
+            0.326
+          ],
+          "after_samples": [
+            0.331,
+            0.324,
+            0.324,
+            0.325,
+            0.334,
+            0.333,
+            0.327
+          ]
+        },
+        "chmath stable normalize": {
+          "before_ns": 1.287,
+          "after_ns": 1.287,
+          "speedup": 1.0,
+          "time_reduction_percent": 0.0,
+          "before_samples": [
+            1.287,
+            1.287,
+            1.287,
+            1.286,
+            1.287,
+            1.287,
+            1.287
+          ],
+          "after_samples": [
+            1.287,
+            2.347,
+            1.287,
+            1.287,
+            1.287,
+            1.287,
+            1.287
+          ]
+        },
+        "chmath quaternion rotate": {
+          "before_ns": 0.537,
+          "after_ns": 0.538,
+          "speedup": 0.9981412639405205,
+          "time_reduction_percent": -0.18621973929236516,
+          "before_samples": [
+            0.538,
+            0.537,
+            0.537,
+            0.537,
+            0.538,
+            0.537,
+            0.538
+          ],
+          "after_samples": [
+            0.538,
+            0.537,
+            0.538,
+            0.538,
+            0.538,
+            0.537,
+            0.537
+          ]
+        },
+        "chmath mat4 multiply": {
+          "before_ns": 2.159,
+          "after_ns": 2.157,
+          "speedup": 1.000927213722763,
+          "time_reduction_percent": 0.09263547938859565,
+          "before_samples": [
+            2.161,
+            2.156,
+            2.157,
+            2.159,
+            2.162,
+            2.157,
+            2.173
+          ],
+          "after_samples": [
+            2.151,
+            2.155,
+            2.157,
+            2.164,
+            2.164,
+            2.161,
+            2.156
+          ]
+        },
+        "chmath mat4 LU inverse": {
+          "before_ns": 56.755,
+          "after_ns": 56.357,
+          "speedup": 1.0070621218304736,
+          "time_reduction_percent": 0.701259800898605,
+          "before_samples": [
+            56.755,
+            56.711,
+            122.683,
+            55.524,
+            704.273,
+            55.793,
+            56.816
+          ],
+          "after_samples": [
+            56.233,
+            57.749,
+            56.357,
+            622.54,
+            56.168,
+            56.605,
+            55.489
+          ]
+        }
+      }
+    },
+    "extended": {
+      "environment": {
+        "platform": "macOS-26.1-arm64-arm-64bit",
+        "machine": "arm64",
+        "executables": {
+          "before": "/Users/cc/ai/chmath/build/performance-20261130/before/chmath_bench_extended",
+          "after": "/Users/cc/ai/chmath/build/release/chmath_bench_extended"
+        },
+        "count": 65536,
+        "repeats": 7
+      },
+      "comparison": {
+        "mat2f multiply": {
+          "before_ns": 0.899,
+          "after_ns": 0.887,
+          "speedup": 1.0135287485907554,
+          "time_reduction_percent": 1.334816462736375,
+          "before_samples": [
+            0.888,
+            0.899,
+            2.689,
+            0.885,
+            2.687,
+            2.691,
+            0.885
+          ],
+          "after_samples": [
+            0.887,
+            0.885,
+            2.686,
+            0.887,
+            2.684,
+            0.885,
+            2.73
+          ]
+        },
+        "mat3f multiply": {
+          "before_ns": 1.997,
+          "after_ns": 1.984,
+          "speedup": 1.0065524193548387,
+          "time_reduction_percent": 0.6509764646970516,
+          "before_samples": [
+            1.979,
+            1.997,
+            5.817,
+            1.985,
+            5.822,
+            5.815,
+            1.984
+          ],
+          "after_samples": [
+            1.977,
+            1.979,
+            5.814,
+            1.984,
+            5.814,
+            1.982,
+            5.817
+          ]
+        },
+        "mat4d multiply": {
+          "before_ns": 5.312,
+          "after_ns": 5.319,
+          "speedup": 0.9986839631509683,
+          "time_reduction_percent": -0.13177710843372878,
+          "before_samples": [
+            5.303,
+            5.302,
+            19.616,
+            5.313,
+            5.298,
+            19.621,
+            5.312
+          ],
+          "after_samples": [
+            5.319,
+            5.307,
+            19.63,
+            5.313,
+            14.869,
+            5.307,
+            17.485
+          ]
+        },
+        "mat3d inverse": {
+          "before_ns": 25.275,
+          "after_ns": 25.325,
+          "speedup": 0.998025666337611,
+          "time_reduction_percent": -0.19782393669634307,
+          "before_samples": [
+            25.275,
+            25.374,
+            26.121,
+            25.123,
+            25.308,
+            25.023,
+            25.231
+          ],
+          "after_samples": [
+            26.021,
+            25.111,
+            25.874,
+            25.199,
+            25.325,
+            25.392,
+            24.933
+          ]
+        },
+        "mat4d inverse": {
+          "before_ns": 43.543,
+          "after_ns": 43.744,
+          "speedup": 0.995405084125823,
+          "time_reduction_percent": -0.4616126587511208,
+          "before_samples": [
+            43.864,
+            43.543,
+            43.189,
+            51.105,
+            43.155,
+            44.113,
+            43.171
+          ],
+          "after_samples": [
+            44.071,
+            43.744,
+            43.389,
+            43.184,
+            44.276,
+            43.832,
+            43.237
+          ]
+        },
+        "normalize vec3d": {
+          "before_ns": 1.107,
+          "after_ns": 1.107,
+          "speedup": 1.0,
+          "time_reduction_percent": 0.0,
+          "before_samples": [
+            1.107,
+            1.107,
+            1.108,
+            1.165,
+            1.107,
+            1.107,
+            1.109
+          ],
+          "after_samples": [
+            1.565,
+            1.097,
+            1.107,
+            1.107,
+            1.107,
+            1.108,
+            1.108
+          ]
+        },
+        "quaternion nlerp": {
+          "before_ns": 3.499,
+          "after_ns": 3.499,
+          "speedup": 1.0,
+          "time_reduction_percent": 0.0,
+          "before_samples": [
+            3.499,
+            3.499,
+            3.498,
+            3.662,
+            3.498,
+            3.498,
+            3.501
+          ],
+          "after_samples": [
+            3.498,
+            3.516,
+            3.499,
+            3.499,
+            3.499,
+            3.498,
+            3.499
+          ]
+        },
+        "quaternion slerp near": {
+          "before_ns": 3.872,
+          "after_ns": 3.872,
+          "speedup": 1.0,
+          "time_reduction_percent": 0.0,
+          "before_samples": [
+            3.872,
+            3.874,
+            3.872,
+            13.302,
+            3.876,
+            3.867,
+            3.872
+          ],
+          "after_samples": [
+            13.295,
+            3.881,
+            3.854,
+            3.877,
+            3.871,
+            3.872,
+            3.872
+          ]
+        },
+        "quaternion slerp wide": {
+          "before_ns": 13.116,
+          "after_ns": 13.123,
+          "speedup": 0.9994665853844396,
+          "time_reduction_percent": -0.05336992985666113,
+          "before_samples": [
+            13.114,
+            13.075,
+            13.116,
+            52.092,
+            13.114,
+            13.131,
+            13.121
+          ],
+          "after_samples": [
+            54.401,
+            13.145,
+            13.111,
+            13.123,
+            13.119,
+            13.126,
+            13.117
+          ]
+        },
+        "quaternion from matrix": {
+          "before_ns": 14.187,
+          "after_ns": 14.379,
+          "speedup": 0.9866471938243271,
+          "time_reduction_percent": -1.3533516599703967,
+          "before_samples": [
+            14.199,
+            14.45,
+            13.78,
+            14.187,
+            14.352,
+            13.724,
+            13.914
+          ],
+          "after_samples": [
+            47.952,
+            13.372,
+            14.442,
+            13.964,
+            14.36,
+            14.379,
+            19.184
+          ]
+        },
+        "rotation between": {
+          "before_ns": 18.295,
+          "after_ns": 18.79,
+          "speedup": 0.9736562001064397,
+          "time_reduction_percent": -2.705657283410754,
+          "before_samples": [
+            18.85,
+            18.246,
+            17.658,
+            18.753,
+            19.348,
+            17.458,
+            18.295
+          ],
+          "after_samples": [
+            18.512,
+            17.663,
+            20.026,
+            17.938,
+            18.79,
+            19.606,
+            27.574
+          ]
+        },
+        "SoA double transform": {
+          "before_ns": 0.85,
+          "after_ns": 0.849,
+          "speedup": 1.0011778563015312,
+          "time_reduction_percent": 0.11764705882352952,
+          "before_samples": [
+            0.846,
+            0.851,
+            0.85,
+            0.851,
+            1.854,
+            0.848,
+            0.849
+          ],
+          "after_samples": [
+            0.849,
+            0.849,
+            0.849,
+            0.85,
+            0.849,
+            0.849,
+            1.131
+          ]
+        },
+        "SoA double dot": {
+          "before_ns": 0.334,
+          "after_ns": 0.331,
+          "speedup": 1.0090634441087614,
+          "time_reduction_percent": 0.898203592814372,
+          "before_samples": [
+            0.332,
+            1.025,
+            1.089,
+            0.33,
+            0.351,
+            0.334,
+            0.329
+          ],
+          "after_samples": [
+            0.332,
+            0.334,
+            0.331,
+            0.326,
+            0.331,
+            0.335,
+            0.331
+          ]
+        },
+        "Bezier value and derivative": {
+          "before_ns": 9.235,
+          "after_ns": 9.235,
+          "speedup": 1.0,
+          "time_reduction_percent": 0.0,
+          "before_samples": [
+            9.233,
+            9.232,
+            9.257,
+            9.235,
+            10.288,
+            9.233,
+            9.235
+          ],
+          "after_samples": [
+            9.235,
+            23.061,
+            9.235,
+            9.237,
+            9.237,
+            9.235,
+            9.233
+          ]
+        },
+        "ray AABB queries": {
+          "before_ns": 79.404,
+          "after_ns": 80.104,
+          "speedup": 0.9912613602316988,
+          "time_reduction_percent": -0.881567679210119,
+          "before_samples": [
+            79.404,
+            144.021,
+            79.695,
+            15.487,
+            90.509,
+            17.97,
+            56.322
+          ],
+          "after_samples": [
+            141.232,
+            138.721,
+            94.003,
+            64.43,
+            79.7,
+            54.153,
+            80.104
+          ]
+        }
+      }
+    },
+    "parallel": {
+      "environment": {
+        "platform": "macOS-26.1-arm64-arm-64bit",
+        "machine": "arm64",
+        "executables": {
+          "before": "/Users/cc/ai/chmath/build/performance-20261130/before/chmath_bench_parallel",
+          "after": "/Users/cc/ai/chmath/build/release/chmath_bench_parallel"
+        },
+        "count": 1048576,
+        "repeats": 3
+      },
+      "comparison": {
+        "SoA double transform           workers=1": {
+          "before_ns": 0.867,
+          "after_ns": 0.881,
+          "speedup": 0.9841089670828603,
+          "time_reduction_percent": -1.614763552479817,
+          "before_samples": [
+            0.886,
+            0.867,
+            0.856
+          ],
+          "after_samples": [
+            0.881,
+            0.878,
+            0.903
+          ]
+        },
+        "SoA double transform           workers=16": {
+          "before_ns": 0.32,
+          "after_ns": 0.283,
+          "speedup": 1.1307420494699647,
+          "time_reduction_percent": 11.56250000000001,
+          "before_samples": [
+            0.32,
+            0.339,
+            0.255
+          ],
+          "after_samples": [
+            0.283,
+            0.295,
+            0.231
+          ]
+        },
+        "SoA double dot                 workers=1": {
+          "before_ns": 0.362,
+          "after_ns": 0.362,
+          "speedup": 1.0,
+          "time_reduction_percent": 0.0,
+          "before_samples": [
+            0.359,
+            0.362,
+            0.367
+          ],
+          "after_samples": [
+            0.362,
+            0.357,
+            0.383
+          ]
+        },
+        "SoA double dot                 workers=16": {
+          "before_ns": 0.207,
+          "after_ns": 0.211,
+          "speedup": 0.981042654028436,
+          "time_reduction_percent": -1.932367149758456,
+          "before_samples": [
+            0.207,
+            0.221,
+            0.185
+          ],
+          "after_samples": [
+            0.213,
+            0.211,
+            0.159
+          ]
+        },
+        "AoS double normalize           workers=1": {
+          "before_ns": 0.825,
+          "after_ns": 0.809,
+          "speedup": 1.0197775030902347,
+          "time_reduction_percent": 1.9393939393939277,
+          "before_samples": [
+            0.802,
+            0.825,
+            0.829
+          ],
+          "after_samples": [
+            0.819,
+            0.801,
+            0.809
+          ]
+        },
+        "AoS double normalize           workers=16": {
+          "before_ns": 0.309,
+          "after_ns": 0.289,
+          "speedup": 1.0692041522491351,
+          "time_reduction_percent": 6.472491909385119,
+          "before_samples": [
+            0.316,
+            0.309,
+            0.25
+          ],
+          "after_samples": [
+            0.306,
+            0.289,
+            0.237
+          ]
+        },
+        "prepared ray AABB queries      workers=1": {
+          "before_ns": 11.533,
+          "after_ns": 11.592,
+          "speedup": 0.9949102829537612,
+          "time_reduction_percent": -0.5115754790600976,
+          "before_samples": [
+            11.593,
+            11.393,
+            11.533
+          ],
+          "after_samples": [
+            11.592,
+            11.773,
+            11.43
+          ]
+        },
+        "prepared ray AABB queries      workers=16": {
+          "before_ns": 1.542,
+          "after_ns": 1.632,
+          "speedup": 0.9448529411764707,
+          "time_reduction_percent": -5.836575875486372,
+          "before_samples": [
+            1.542,
+            1.528,
+            1.542
+          ],
+          "after_samples": [
+            1.632,
+            4.5,
+            1.478
+          ]
+        },
+        "frustum classification         workers=1": {
+          "before_ns": 10.406,
+          "after_ns": 10.445,
+          "speedup": 0.996266156055529,
+          "time_reduction_percent": -0.37478377858927253,
+          "before_samples": [
+            10.572,
+            10.359,
+            10.406
+          ],
+          "after_samples": [
+            10.445,
+            10.684,
+            10.319
+          ]
+        },
+        "frustum classification         workers=16": {
+          "before_ns": 1.401,
+          "after_ns": 1.429,
+          "speedup": 0.980405878236529,
+          "time_reduction_percent": -1.9985724482512508,
+          "before_samples": [
+            1.506,
+            1.401,
+            1.354
+          ],
+          "after_samples": [
+            1.429,
+            1.715,
+            1.361
+          ]
+        }
+      }
+    }
+  },
+  "validation": {
+    "release": {
+      "passed": 1043,
+      "failed": 0,
+      "seconds": 10.94
+    },
+    "debug": {
+      "passed": 1043,
+      "failed": 0,
+      "seconds": 21.73
+    },
+    "scalar": {
+      "passed": 1043,
+      "failed": 0,
+      "seconds": 8.49
+    },
+    "parallel": {
+      "passed": 1043,
+      "failed": 0,
+      "seconds": 10.68
+    },
+    "sanitize": {
+      "passed": 1043,
+      "failed": 0,
+      "seconds": 35.72
+    },
+    "x86": {
+      "passed": 1043,
+      "failed": 0,
+      "seconds": 10.54
+    }
+  },
+  "codegen_checks": {
+    "Cholesky d 8": {
+      "identical_normalized_assembly": true
+    },
+    "Cholesky d 16": {
+      "identical_normalized_assembly": true
+    },
+    "Cholesky f 16": {
+      "identical_normalized_assembly": true
+    }
+  }
+}

@@ -2,6 +2,9 @@
 
 #include <chmath/simd/detail/matrix_kernel.hpp>
 #include <chmath/vector/vector.hpp>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <utility>
+#endif
 
 namespace chm {
 
@@ -123,11 +126,21 @@ template <scalar T, std::size_t R, std::size_t C>
     // dot product is a single dependency chain assigned once. This avoids the
     // read-modify-write of a zero-initialized result element for every column.
     vec<T, R> r;
-    for (std::size_t i = 0; i < R; ++i) {
-        T sum = a(i, 0) * b[0];
+    if constexpr (R <= 16) {
+        for (std::size_t i = 0; i < R; ++i) {
+            T sum = a(i, 0) * b[0];
+            for (std::size_t j = 1; j < C; ++j)
+                sum += a(i, j) * b[j];
+            r[i] = sum;
+        }
+    } else {
+        // Independent rows are contiguous in a column-major matrix. Keep the
+        // same summation order per row while exposing vectorizable row updates.
+        for (std::size_t i = 0; i < R; ++i)
+            r[i] = a(i, 0) * b[0];
         for (std::size_t j = 1; j < C; ++j)
-            sum += a(i, j) * b[j];
-        r[i] = sum;
+            for (std::size_t i = 0; i < R; ++i)
+                r[i] += a(i, j) * b[j];
     }
     return r;
 }
@@ -155,6 +168,22 @@ template <scalar T, std::size_t R, std::size_t K, std::size_t C>
                     sum += a(i, k) * b(k, j);
                 r(i, j) = sum;
             }
+#if defined(__aarch64__) || defined(_M_ARM64)
+    } else if constexpr (std::same_as<T, double> && R >= 64 && K >= 64) {
+        // Retain a row tile in local accumulators across all source columns.
+        // Each entry keeps the generic path's zero-seeded summation order.
+        constexpr std::size_t tile = 32;
+        for (std::size_t j = 0; j < C; ++j)
+            for (std::size_t base = 0; base < R; base += tile) {
+                std::array<T, tile> sums{};
+                const std::size_t rows = std::min(tile, R - base);
+                for (std::size_t k = 0; k < K; ++k)
+                    for (std::size_t i = 0; i < rows; ++i)
+                        sums[i] += a(base + i, k) * b(k, j);
+                for (std::size_t i = 0; i < rows; ++i)
+                    r(base + i, j) = sums[i];
+            }
+#endif
     } else {
         for (std::size_t j = 0; j < C; ++j)
             for (std::size_t k = 0; k < K; ++k)
@@ -238,6 +267,55 @@ template <floating T, std::size_t N> struct lu_factorization {
 
     [[nodiscard]] constexpr vec<T, N> solve(const vec<T, N> &b) const noexcept {
         vec<T, N> x;
+        if constexpr (N >= 16) {
+            // Column updates expose contiguous independent rows. Backward
+            // substitution changes rounding; constexpr retains the row path.
+            if (!std::is_constant_evaluated()) {
+                for (std::size_t i = 0; i < N; ++i)
+                    x[i] = b[permutation[i]];
+#if defined(__x86_64__) || defined(_M_X64)
+                if constexpr (N == 32 && std::same_as<T, double>) {
+                    // Fixed column bounds avoid repeated SIMD loop setup and
+                    // scalar tails for this measured x86-64 hot path. Comma
+                    // folds preserve the substitution order for every entry.
+                    [&]<std::size_t... J>(std::index_sequence<J...>) noexcept {
+                        ([&]() noexcept {
+                            const T value = x[J];
+                            for (std::size_t i = J + 1; i < N; ++i)
+                                x[i] -= factors(i, J) * value;
+                        }(), ...);
+                    }(std::make_index_sequence<N>{});
+                    [&]<std::size_t... J>(std::index_sequence<J...>) noexcept {
+                        ([&]() noexcept {
+                            constexpr std::size_t j = N - 1 - J;
+                            x[j] /= factors(j, j);
+                            const T value = x[j];
+                            for (std::size_t i = 0; i < j; ++i)
+                                x[i] -= factors(i, j) * value;
+                        }(), ...);
+                    }(std::make_index_sequence<N>{});
+                } else {
+#endif
+                for (std::size_t j = 0; j < N; ++j) {
+                    const T value = x[j];
+                    for (std::size_t i = j + 1; i < N; ++i)
+                        x[i] -= factors(i, j) * value;
+                }
+                for (std::size_t j = N; j-- > 0;) {
+                    x[j] /= factors(j, j);
+                    const T value = x[j];
+                    for (std::size_t i = 0; i < j; ++i)
+                        x[i] -= factors(i, j) * value;
+                }
+#if defined(__x86_64__) || defined(_M_X64)
+                }
+#endif
+                if (is_finite(x))
+                    return x;
+                // A different substitution order can overflow before a later
+                // cancellation. Retry the original row order in that case.
+            }
+        }
         for (std::size_t i = 0; i < N; ++i) {
             x[i] = b[permutation[i]];
             for (std::size_t j = 0; j < i; ++j)
@@ -270,6 +348,33 @@ template <floating T, std::size_t N> struct lu_factorization {
             use_reciprocal[i] = !std::is_constant_evaluated() && is_finite(reciprocal[i]);
         }
         for (std::size_t col = 0; col < M; ++col) {
+            if constexpr (N >= 16) {
+                if (!std::is_constant_evaluated()) {
+                    T *xi = x.elements.data() + col * N;
+                    for (std::size_t i = 0; i < N; ++i)
+                        xi[i] = b(permutation[i], col);
+                    std::size_t first = 0;
+                    if constexpr (N >= 32)
+                        while (first < N && xi[first] == T(0))
+                            ++first;
+                    for (std::size_t j = first; j < N; ++j) {
+                        const T value = xi[j];
+                        for (std::size_t i = j + 1; i < N; ++i)
+                            xi[i] -= factors(i, j) * value;
+                    }
+                    for (std::size_t j = N; j-- > 0;) {
+                        xi[j] = use_reciprocal[j] ? xi[j] * reciprocal[j] : xi[j] / diagonal[j];
+                        const T value = xi[j];
+                        for (std::size_t i = 0; i < j; ++i)
+                            xi[i] -= factors(i, j) * value;
+                    }
+                    bool finite = true;
+                    for (std::size_t i = 0; i < N; ++i)
+                        finite = finite && is_finite(xi[i]);
+                    if (finite)
+                        continue;
+                }
+            }
             for (std::size_t i = 0; i < N; ++i) {
                 T value = b(permutation[i], col);
                 for (std::size_t j = 0; j < i; ++j)

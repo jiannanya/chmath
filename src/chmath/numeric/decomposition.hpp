@@ -26,18 +26,40 @@ template <floating T, std::size_t N>
             if (!detail::almost_equal_value(scaled(i, j), scaled(j, i), tolerance, tolerance))
                 return std::nullopt;
     mat<T, N, N> l;
-    for (std::size_t i = 0; i < N; ++i)
-        for (std::size_t j = 0; j <= i; ++j) {
-            T sum = scaled(i, j);
-            for (std::size_t k = 0; k < j; ++k)
-                sum -= l(i, k) * l(j, k);
-            if (i == j) {
-                if (sum <= tolerance)
-                    return std::nullopt;
-                l(i, j) = std::sqrt(sum);
-            } else
-                l(i, j) = sum / l(j, j);
+    if constexpr (N <= 16) {
+        for (std::size_t i = 0; i < N; ++i)
+            for (std::size_t j = 0; j <= i; ++j) {
+                T sum = scaled(i, j);
+                for (std::size_t k = 0; k < j; ++k)
+                    sum -= l(i, k) * l(j, k);
+                if (i == j) {
+                    if (sum <= tolerance)
+                        return std::nullopt;
+                    l(i, j) = std::sqrt(sum);
+                } else
+                    l(i, j) = sum / l(j, j);
+            }
+    } else {
+        // Left-looking factorization: accumulate a whole contiguous column at
+        // once, retaining the original k order for every entry. The upper
+        // triangle stays zero and no additional matrix workspace is needed.
+        for (std::size_t j = 0; j < N; ++j) {
+            for (std::size_t i = j; i < N; ++i)
+                l(i, j) = scaled(i, j);
+            for (std::size_t k = 0; k < j; ++k) {
+                const T coefficient = l(j, k);
+                for (std::size_t i = j; i < N; ++i)
+                    l(i, j) -= l(i, k) * coefficient;
+            }
+            const T sum = l(j, j);
+            if (sum <= tolerance)
+                return std::nullopt;
+            const T diagonal = std::sqrt(sum);
+            l(j, j) = diagonal;
+            for (std::size_t i = j + 1; i < N; ++i)
+                l(i, j) /= diagonal;
         }
+    }
     l *= std::sqrt(scale);
     if (!is_finite(l))
         return std::nullopt;
@@ -63,10 +85,30 @@ inline void householder_reduce(mat<T, R, C> &r, Apply apply) noexcept {
             continue;
         for (std::size_t i = k; i < R; ++i)
             v[i] = r(i, k) / scale;
-        const T norm = length(v);
-        v[k] += std::copysign(norm, v[k]);
-        v = normalize(v);
-        for (std::size_t j = k; j < C; ++j) {
+        if constexpr (R <= 4) {
+            const T norm = length(v);
+            v[k] += std::copysign(norm, v[k]);
+            v = normalize(v);
+        } else {
+            // A nonzero finite scale bounds |v[i]| by one. Its norm cannot
+            // overflow or underflow, and the reflector norm follows directly
+            // from ||v +/- ||v|| e_k||^2 = 2 ||v|| (||v|| + |v[k]|).
+            // Avoid scanning the zero prefix and normalizing the full vector.
+            if (!is_finite(scale))
+                return; // R already contains a nonfinite value; the caller rejects it.
+            T squared{};
+            for (std::size_t i = k; i < R; ++i)
+                squared += v[i] * v[i];
+            const T norm = std::sqrt(squared);
+            const T reciprocal = T(1) / std::sqrt(T(2) * norm * (norm + std::abs(v[k])));
+            r(k, k) = -std::copysign(norm, v[k]) * scale;
+            v[k] += std::copysign(norm, v[k]);
+            for (std::size_t i = k; i < R; ++i)
+                v[i] *= reciprocal;
+        }
+        // The pivot column maps directly to +/- its norm; its entries below
+        // the diagonal are explicitly zeroed below, so only update later columns.
+        for (std::size_t j = R > 4 ? k + 1 : k; j < C; ++j) {
             T d{};
             for (std::size_t i = k; i < R; ++i)
                 d += v[i] * r(i, j);
@@ -90,6 +132,14 @@ factor_qr(const mat<T, R, C> &a) noexcept {
     qr_factorization<T, R, C> result;
     result.r = a;
     detail::householder_reduce(result.r, [&](std::size_t k, const vec<T, R> &v) {
+        if (k == 0) {
+            // The first reflector acts on identity: Q = I - 2 v v^T.
+            // Avoid a matrix-vector product whose nonzero terms are known.
+            for (std::size_t j = 0; j < R; ++j)
+                for (std::size_t i = 0; i < R; ++i)
+                    result.q(i, j) -= T(2) * v[i] * v[j];
+            return;
+        }
         if constexpr (R <= 4) {
             for (std::size_t i = 0; i < R; ++i) {
                 T d{};
@@ -217,8 +267,11 @@ symmetric_eigen(const mat<T, N, N> &input, T tolerance = epsilon<T>,
                 // one square root replace atan2 + cos + sin. hypot keeps the
                 // tangent finite for very large off-diagonal ratios.
                 const T theta = (a(q, q) - a(p, p)) / (T(2) * apq);
-                const T t = std::copysign(T(1), theta) /
-                            (std::abs(theta) + std::hypot(theta, T(1)));
+                const T squared = theta * theta;
+                const T hypotenuse = is_finite(squared)
+                                         ? std::sqrt(T(1) + squared)
+                                         : std::hypot(theta, T(1));
+                const T t = std::copysign(T(1), theta) / (std::abs(theta) + hypotenuse);
                 const T c = T(1) / std::sqrt(T(1) + t * t), s = t * c;
                 const T app = a(p, p), aqq = a(q, q);
                 for (std::size_t k = 0; k < N; ++k)

@@ -9,11 +9,50 @@ namespace chm {
 namespace detail {
 template <floating T, std::size_t N>
 [[nodiscard]] constexpr vec<T, N> lerp_finite(const vec<T, N> &a, const vec<T, N> &b,
-                                              T t) noexcept {
+                                            T t) noexcept {
     vec<T, N> r;
     for (std::size_t i = 0; i < N; ++i)
         r[i] = lerp_finite(a[i], b[i], t);
     return r;
+}
+// On the interpolation interval, bounded finite controls stay bounded under
+// de Casteljau reduction. Validate once before the quadratic amount of work;
+// retain the overflow-safe interpolation for extreme controls/extrapolation.
+template <floating T, std::size_t N, std::size_t Count>
+[[nodiscard]] constexpr bool bounded_bezier(const std::array<vec<T, N>, Count> &points,
+                                           T t) noexcept {
+    if constexpr (Count >= 5 && Count <= 33) {
+        bool bounded = t >= T(0) && t < T(1);
+        constexpr T limit = std::numeric_limits<T>::max() / T(4);
+        for (const auto &point : points)
+            for (T value : point.elements)
+                bounded = bounded && value >= -limit && value <= limit;
+        return bounded;
+    } else {
+        return false;
+    }
+}
+// On x86, only float degrees 4-8 consistently benefit from this reduction.
+// Split benefits separately because it writes every de Casteljau triangle level.
+template <floating T, std::size_t Count>
+inline constexpr bool fast_bezier_reduction =
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    std::same_as<T, float> && Count <= 9;
+#else
+    true;
+#endif
+template <std::size_t Stop, floating T, std::size_t N, std::size_t Count>
+constexpr void reduce_bezier(std::array<vec<T, N>, Count> &work, T t) noexcept {
+    if (fast_bezier_reduction<T, Count> && bounded_bezier(work, t)) {
+        for (std::size_t k = Count - 1; k > Stop; --k)
+            for (std::size_t i = 0; i < k; ++i)
+                for (std::size_t j = 0; j < N; ++j)
+                    work[i][j] += t * (work[i + 1][j] - work[i][j]);
+        return;
+    }
+    for (std::size_t k = Count - 1; k > Stop; --k)
+        for (std::size_t i = 0; i < k; ++i)
+            work[i] = lerp_finite(work[i], work[i + 1], t);
 }
 } // namespace detail
 
@@ -29,9 +68,13 @@ template <floating T, std::size_t N, std::size_t Degree> struct bezier {
     [[nodiscard]] static constexpr vec<T, N>
     evaluate_control(const std::array<vec<T, N>, Degree + 1> &points, T t) noexcept {
         auto work = points;
-        for (std::size_t k = Degree; k > 0; --k)
-            for (std::size_t i = 0; i < k; ++i)
-                work[i] = detail::lerp_finite(work[i], work[i + 1], t);
+        if constexpr (Degree <= 3 || !detail::fast_bezier_reduction<T, Degree + 1>) {
+            for (std::size_t k = Degree; k > 0; --k)
+                for (std::size_t i = 0; i < k; ++i)
+                    work[i] = detail::lerp_finite(work[i], work[i + 1], t);
+        } else {
+            detail::reduce_bezier<0>(work, t);
+        }
         return work[0];
     }
     [[nodiscard]] constexpr curve_sample<T, N> evaluate_with_derivative(T t) const noexcept {
@@ -39,9 +82,13 @@ template <floating T, std::size_t N, std::size_t Degree> struct bezier {
             return {control[0], {}};
         } else {
             auto work = control;
-            for (std::size_t k = Degree; k > 1; --k)
-                for (std::size_t i = 0; i < k; ++i)
-                    work[i] = detail::lerp_finite(work[i], work[i + 1], t);
+            if constexpr (Degree <= 3 || !detail::fast_bezier_reduction<T, Degree + 1>) {
+                for (std::size_t k = Degree; k > 1; --k)
+                    for (std::size_t i = 0; i < k; ++i)
+                        work[i] = detail::lerp_finite(work[i], work[i + 1], t);
+            } else {
+                detail::reduce_bezier<1>(work, t);
+            }
             return {detail::lerp_finite(work[0], work[1], t), (work[1] - work[0]) * T(Degree)};
         }
     }
@@ -58,12 +105,22 @@ template <floating T, std::size_t N, std::size_t Degree> struct bezier {
     }
     [[nodiscard]] constexpr std::pair<bezier, bezier> split(T t) const noexcept {
         auto work = control;
+        const bool bounded = detail::bounded_bezier(control, t);
         bezier left, right;
         left.control[0] = work[0];
         right.control[Degree] = work[Degree];
         for (std::size_t k = Degree; k > 0; --k) {
-            for (std::size_t i = 0; i < k; ++i)
-                work[i] = detail::lerp_finite(work[i], work[i + 1], t);
+            if constexpr (Degree <= 3) {
+                for (std::size_t i = 0; i < k; ++i)
+                    work[i] = detail::lerp_finite(work[i], work[i + 1], t);
+            } else if (bounded) {
+                for (std::size_t i = 0; i < k; ++i)
+                    for (std::size_t j = 0; j < N; ++j)
+                        work[i][j] += t * (work[i + 1][j] - work[i][j]);
+            } else {
+                for (std::size_t i = 0; i < k; ++i)
+                    work[i] = detail::lerp_finite(work[i], work[i + 1], t);
+            }
             left.control[Degree - k + 1] = work[0];
             right.control[k - 1] = work[k - 1];
         }
@@ -148,16 +205,29 @@ template <floating T, std::size_t Degree>
 template <floating T, std::size_t N, std::size_t Degree>
 [[nodiscard]] vec<T, N> de_boor(std::array<vec<T, N>, Degree + 1> &work, std::span<const T> knots,
                                 std::size_t span, T u) noexcept {
+    if constexpr (Degree > 0) {
+        // A single clamped span is exactly a Bezier curve. Every de Boor
+        // denominator is then the same interval width: compute alpha once.
+        if (knots.size() == 2 * (Degree + 1) && knots.front() == knots[Degree] &&
+            knots.back() == knots[Degree + 1]) {
+            const T lo = knots[Degree], hi = knots[Degree + 1], width = hi - lo;
+            const T alpha = width <= std::numeric_limits<T>::max()
+                                ? (u - lo) / width
+                                : (u / T(2) - lo / T(2)) / (hi / T(2) - lo / T(2));
+            reduce_bezier<0>(work, alpha);
+            return work[0];
+        }
+    }
     for (std::size_t r = 1; r <= Degree; ++r)
         for (std::size_t j = Degree; j >= r; --j) {
             const std::size_t i = span - Degree + j;
             const T hi = knots[i + Degree - r + 1], lo = knots[i];
             const T denominator = hi - lo;
-            const T alpha =
-                denominator == T(0)
-                    ? T(0)
-                    : (is_finite(denominator) ? (u - lo) / denominator
-                                              : (u / T(2) - lo / T(2)) / (hi / T(2) - lo / T(2)));
+            // Every interval contains the selected nonempty knot span, so
+            // validated knots guarantee a strictly positive denominator.
+            const T alpha = denominator <= std::numeric_limits<T>::max()
+                                ? (u - lo) / denominator
+                                : (u / T(2) - lo / T(2)) / (hi / T(2) - lo / T(2));
             work[j] = lerp_finite(work[j - 1], work[j], alpha);
         }
     return work[Degree];

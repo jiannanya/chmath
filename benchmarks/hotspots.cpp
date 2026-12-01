@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <random>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -167,6 +168,91 @@ template <std::size_t N> void lu_hotspot(const char *name, std::size_t count, do
         std::abort();
 }
 
+template <std::size_t N, floating T = double>
+void dense_hotspots(std::size_t count, const char *multiply_name, const char *cholesky_name,
+                    double &checksum) {
+    std::vector<mat<T, N, N>> input(count), factors(count);
+    std::vector<vec<T, N>> rhs(count), output(count);
+    std::mt19937 random(20261130);
+    std::uniform_real_distribution<T> sample(T(-1), T(1));
+    const T tolerance = std::same_as<T, float> ? T(1e-4) : T(1e-10);
+    for (std::size_t p = 0; p < count; ++p) {
+        mat<T, N, N> a;
+        for (T &v : a.elements)
+            v = sample(random);
+        input[p] = a * transpose(a) + mat<T, N, N>::identity() * T(N);
+        for (T &v : rhs[p].elements)
+            v = sample(random);
+    }
+    measure_hotspot(
+        multiply_name, count,
+        [&] {
+            for (std::size_t i = 0; i < count; ++i)
+                output[i] = input[i] * rhs[i];
+            return double(output[count / 2][0]);
+        },
+        checksum);
+    for (std::size_t p = 0; p < count; ++p)
+        for (std::size_t i = 0; i < N; ++i) {
+            T expected{};
+            for (std::size_t j = 0; j < N; ++j)
+                expected += input[p](i, j) * rhs[p][j];
+            if (!almost_equal(output[p][i], expected, tolerance, tolerance))
+                std::abort();
+        }
+    measure_hotspot(
+        cholesky_name, count,
+        [&] {
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto l = cholesky(input[i]);
+                if (!l)
+                    std::abort();
+                factors[i] = *l;
+            }
+            return double(factors[count / 2](0, 0));
+        },
+        checksum);
+    for (std::size_t i = 0; i < count; ++i)
+        if (!almost_equal(factors[i] * transpose(factors[i]), input[i], tolerance, tolerance))
+            std::abort();
+}
+
+template <floating T>
+void frustum_hotspots(std::size_t count, double &checksum) {
+    std::vector<aabb<T>> boxes(count);
+    std::vector<containment> output(count);
+    const auto f = extract_frustum(mat<T, 4, 4>::identity());
+    if (!f)
+        std::abort();
+    std::mt19937 random(20261130);
+    std::uniform_real_distribution<T> sample(T(-1), T(1));
+    const std::string prefix = std::same_as<T, float> ? "frustum float " : "frustum AABB ";
+    const std::string names[]{prefix + "mixed", prefix + "inside", prefix + "crossing"};
+    for (int scenario = 0; scenario < 3; ++scenario) {
+        for (auto &box : boxes) {
+            const vec<T, 3> center{sample(random), sample(random), sample(random)};
+            const T scale = scenario == 0 ? T(5) : T(0.5);
+            const vec<T, 3> extent{scenario == 2 ? T(0.8) : T(0.05)};
+            auto position = center * scale;
+            if (scenario != 0)
+                position[2] = center[2] * T(0.2) + T(0.5);
+            box = {position - extent, position + extent};
+        }
+        measure_hotspot(
+            names[scenario].c_str(), count,
+            [&] {
+                if (!classify_batch(*f, std::span<const aabb<T>>{boxes},
+                                    std::span<containment>{output}))
+                    std::abort();
+                return double(output[count / 2]);
+            },
+            checksum);
+        for (std::size_t i = 0; i < count; ++i)
+            if (output[i] != classify(*f, boxes[i]))
+                std::abort();
+    }
+}
+
 int main(int argc, char **argv) {
     std::size_t n = 65536;
     if (argc > 1) {
@@ -193,6 +279,14 @@ int main(int argc, char **argv) {
     lu_hotspot<8>("LU double 8x8", small, checksum);
     lu_hotspot<16>("LU double 16x16", small, checksum);
     lu_hotspot<32>("LU double 32x32", small, checksum);
+    dense_hotspots<4>(small, "matvec double 4x4", "Cholesky double 4x4", checksum);
+    dense_hotspots<8>(small, "matvec double 8x8", "Cholesky double 8x8", checksum);
+    dense_hotspots<16>(small, "matvec double 16x16", "Cholesky double 16x16", checksum);
+    dense_hotspots<32>(small, "matvec double 32x32", "Cholesky double 32x32", checksum);
+    dense_hotspots<16, float>(small, "matvec float 16x16", "Cholesky float 16x16", checksum);
+    dense_hotspots<32, float>(small, "matvec float 32x32", "Cholesky float 32x32", checksum);
+    frustum_hotspots<double>(n, checksum);
+    frustum_hotspots<float>(n, checksum);
     std::printf("checksum=%.12g\n", checksum);
     return is_finite(checksum) ? 0 : 2;
 }

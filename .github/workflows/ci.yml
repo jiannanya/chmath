@@ -24,6 +24,8 @@ jobs:
       - run: python3 scripts/generate_extended_tests.py --check
       - name: Smoke batch and decomposition benchmarks
         run: ./build/validate-${{ matrix.compiler }}-Release/chmath_bench_hotspots 257
+      - name: Smoke matrix and curve convergence benchmarks
+        run: ./build/validate-${{ matrix.compiler }}-Release/chmath_bench_convergence 257
   windows:
     runs-on: windows-latest
     steps:
@@ -35,6 +37,8 @@ jobs:
       - run: python scripts/generate_extended_tests.py --check
       - name: Smoke batch and decomposition benchmarks
         run: ./build/validate-cl-Release/chmath_bench_hotspots.exe 257
+      - name: Smoke matrix and curve convergence benchmarks
+        run: ./build/validate-cl-Release/chmath_bench_convergence.exe 257
   sanitizers:
     runs-on: ubuntu-latest
     steps:

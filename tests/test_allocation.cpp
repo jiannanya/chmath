@@ -93,6 +93,24 @@ int main() {
         if (!fitted)
             return 3;
         checksum += (*fitted)[0];
+        auto large = mat<double, 32, 32>::identity();
+        large(0, 1) = t;
+        const auto positive = large * transpose(large);
+        const auto large_l = cholesky(positive);
+        const auto large_qr = factor_qr(large);
+        const auto large_fit = least_squares(large, large * vec<double, 32>{1});
+        if (!large_l || !large_qr || !large_fit)
+            return 16;
+        checksum += (*large_l)(0, 0) + large_qr->q(0, 0) + (*large_fit)[0];
+        const auto large_lu = factor_lu(large);
+        if (!large_lu)
+            return 17;
+        checksum += large_lu->solve(large)(0, 0) + large_lu->solve(vec<double, 32>{1})[0];
+        bezier<double, 3, 8> higher;
+        for (std::size_t j = 0; j < higher.control.size(); ++j)
+            higher.control[j] = vec3d{double(j), t, double(j % 3)};
+        checksum += higher.evaluate_with_derivative(t).position[0] +
+                    higher.split(t).first.evaluate(t)[0];
         const auto lu = factor_lu(model.linear());
         if (!lu)
             return 4;
