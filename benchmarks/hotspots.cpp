@@ -20,19 +20,19 @@ template <class F> CH_HOT_NOINLINE double run_hotspot(F &work) {
     return work();
 }
 template <class F>
-void measure_hotspot(const char *name, std::size_t count, F work, double &checksum) {
+void measure_hotspot(const char *name, std::size_t count, F work, double &checksum, int rounds = 12) {
     for (int i = 0; i < 3; ++i)
         checksum += run_hotspot(work);
     std::array<double, 9> times{};
     for (double &time : times) {
         const auto start = std::chrono::steady_clock::now();
-        for (int i = 0; i < 12; ++i) {
+        for (int i = 0; i < rounds; ++i) {
             std::atomic_signal_fence(std::memory_order_seq_cst);
             checksum += run_hotspot(work);
         }
         time = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start)
                    .count() /
-               double(count * 12);
+               (double(count) * rounds);
     }
     std::sort(times.begin(), times.end());
     std::printf("%-32s %10.3f ns/item  min=%10.3f max=%10.3f\n", name, times[4], times[0],
@@ -262,6 +262,68 @@ void frustum_hotspots(std::size_t count, double &checksum) {
     }
 }
 
+void sparse_frustum_hotspots(double &checksum) {
+    std::vector<aabb3f> boxes(64);
+    std::vector<containment> output(boxes.size());
+    for (float aspect : {1.0f, 1.7f}) {
+        const auto f = extract_frustum(*perspective(1.0f, aspect, 0.1f, 100.0f));
+        if (!f)
+            std::abort();
+        const std::string prefix = aspect == 1.0f ? "frustum float square only first " :
+                                                   "frustum float wide only first ";
+        for (float depth : {0.5f, -3.0f}) {
+            boxes.front() = {{-0.01f, -0.01f, depth - 0.05f}, {0.01f, 0.01f, depth + 0.05f}};
+            const auto expected = depth > 0 ? containment::outside : containment::inside;
+            const auto name = prefix + (expected == containment::outside ? "outside" : "inside");
+            measure_hotspot(name.c_str(), boxes.size(), [&] {
+                if (!classify_batch(*f, std::span<const aabb3f>{boxes}, std::span{output}))
+                    std::abort();
+                return double(output.front());
+            }, checksum, 1024);
+            if (output.front() != expected)
+                std::abort();
+            for (std::size_t i = 0; i < boxes.size(); ++i)
+                if (output[i] != classify(*f, boxes[i]))
+                    std::abort();
+        }
+    }
+}
+
+template <floating T>
+void point_sphere_hotspots(std::size_t n, double &checksum) {
+    const auto aligned = extract_frustum(mat<T, 4, 4>::identity());
+    const auto rotated = extract_frustum(to_matrix(rotation(from_euler_xyz(
+        vec<T, 3>{T(0.3), T(-0.7), T(1.1)}))));
+    if (!aligned || !rotated)
+        std::abort();
+    std::mt19937 rng(1973);
+    std::uniform_real_distribution<T> sample(T(-2), T(2));
+    std::vector<vec<T, 3>> points(n);
+    std::vector<sphere<T>> spheres(n);
+    std::vector<containment> output(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        points[i] = {sample(rng), sample(rng), sample(rng)};
+        spheres[i] = {points[i], std::abs(sample(rng)) / T(2)};
+    }
+    const auto run = [&]<class Shape>(const frustum<T> &f, const std::vector<Shape> &shapes,
+                                      std::string name) {
+        name += std::same_as<T, float> ? " float" : " double";
+        const std::span<const Shape> input{shapes};
+        measure_hotspot(name.c_str(), n, [&] {
+            if (!classify_batch(f, input, std::span{output}))
+                std::abort();
+            return static_cast<double>(output[n / 2]);
+        }, checksum);
+        for (std::size_t i = 0; i < n; ++i)
+            if (output[i] != classify(f, shapes[i]))
+                std::abort();
+    };
+    run(*aligned, points, "aligned frustum points");
+    run(*aligned, spheres, "aligned frustum spheres");
+    run(*rotated, points, "rotated frustum points");
+    run(*rotated, spheres, "rotated frustum spheres");
+}
+
 int main(int argc, char **argv) {
     std::size_t n = 65536;
     if (argc > 1) {
@@ -271,7 +333,7 @@ int main(int argc, char **argv) {
             n > (1U << 24))
             return 1;
     }
-    std::printf("hotspots backend=%s points=%zu samples=9 rounds=12 warmup=3\n", batch_backend(),
+    std::printf("hotspots backend=%s points=%zu samples=9 rounds=12 (only first=1024) warmup=3\n", batch_backend(),
                 n);
     double checksum{};
     batch_hotspots<float>(n, "AoS float transform", "AoS float normalize",
@@ -296,6 +358,9 @@ int main(int argc, char **argv) {
     dense_hotspots<32, float>(small, "matvec float 32x32", "Cholesky float 32x32", checksum);
     frustum_hotspots<double>(n, checksum);
     frustum_hotspots<float>(n, checksum);
+    sparse_frustum_hotspots(checksum);
+    point_sphere_hotspots<float>(n, checksum);
+    point_sphere_hotspots<double>(n, checksum);
     std::printf("checksum=%.12g\n", checksum);
     return is_finite(checksum) ? 0 : 2;
 }

@@ -188,3 +188,77 @@ CH_TEST(decomposition_is_symmetric_within_tolerance_only) {
     CHECK(!cholesky(asymmetric, 1e-6));
     CHECK(!symmetric_eigen(asymmetric, 1e-6));
 }
+CH_TEST(symmetric_eigen_unrotated_column_order) {
+    constexpr std::size_t n = 16;
+    mat<double, n, n> a;
+    std::array<std::size_t, n> order;
+    for (std::size_t i = 0; i < n; ++i) {
+        a(i, i) = static_cast<double>((7 * i) % 4);
+        order[i] = i;
+    }
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = i + 1; j < n; ++j)
+            if (a(order[j], order[j]) < a(order[i], order[i]))
+                std::swap(order[i], order[j]);
+    for (double off_diagonal : {0.0, 0.25}) {
+        a(0, 1) = a(1, 0) = off_diagonal;
+        const auto e = symmetric_eigen(a, 0.0, 0);
+        CHECK(e && e->sweeps == 0 && e->converged == (off_diagonal == 0.0));
+        for (std::size_t j = 0; j < n; ++j) {
+            CHECK(e->values[j] == a(order[j], order[j]));
+            for (std::size_t i = 0; i < n; ++i)
+                CHECK(e->vectors(i, j) == (i == order[j] ? 1.0 : 0.0));
+        }
+    }
+}
+CH_TEST(symmetric_eigen_reverses_distinct_odd_spectrum) {
+    constexpr std::size_t n = 17;
+    mat<double, n, n> input;
+    for (std::size_t i = 0; i < n; ++i)
+        input(i, i) = 8.0 - double(i);
+    for (double off_diagonal : {0.0, 0.25}) {
+        input(0, 1) = input(1, 0) = off_diagonal;
+        const auto e = symmetric_eigen(input, 0.0, 0);
+        CHECK(e && e->sweeps == 0 && e->converged == (off_diagonal == 0.0));
+        for (std::size_t j = 0; j < n; ++j) {
+            CHECK(e->values[j] == input(n - 1 - j, n - 1 - j));
+            for (std::size_t i = 0; i < n; ++i)
+                CHECK(e->vectors(i, j) == (i == n - 1 - j ? 1.0 : 0.0));
+        }
+    }
+}
+CH_TEST(symmetric_eigen_diagonal_scaling_and_partial_zero_gaps) {
+    const auto check = []<class T>() {
+        constexpr std::size_t n = 17;
+        mat<T, n, n> a;
+        const auto verify = [&](T scale) {
+            const auto e = symmetric_eigen(a, T(0), 0);
+            CHECK(e && e->sweeps == 0);
+            for (std::size_t i = 0; i < n; ++i) {
+                const T expected = (a(i, i) / scale) * scale;
+                CHECK(e->values[i] == expected);
+                CHECK(std::signbit(e->values[i]) == std::signbit(expected));
+            }
+            return e->converged;
+        };
+        for (T scale : {std::numeric_limits<T>::min(), T(7), std::numeric_limits<T>::max()}) {
+            a = {};
+            a.elements.fill(-T(0));
+            for (std::size_t i = 1; i < n; ++i)
+                a(i, i) = T(i) / T(n - 1) * scale;
+            CHECK(verify(scale));
+            a(n - 4, n - 2) = a(n - 2, n - 4) = scale * T(0.25);
+            CHECK(!verify(scale));
+            a(n - 4, n - 2) = -a(n - 2, n - 4);
+            CHECK(!symmetric_eigen(a, T(0), 0));
+        }
+        a = {};
+        a(9, 9) = std::numeric_limits<T>::quiet_NaN();
+        CHECK(!symmetric_eigen(a));
+        a = {};
+        a(15, 12) = std::numeric_limits<T>::infinity();
+        CHECK(!symmetric_eigen(a));
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
+}

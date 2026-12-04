@@ -123,6 +123,33 @@ void matrix_cases(std::size_t count, double &checksum) {
                     std::abort();
             }
     }
+    if constexpr (N == 32 && std::same_as<T, double>) {
+        const std::string name = "symmetric eigen descending diagonal" + suffix;
+        if (filter.empty() || name.find(filter) != std::string::npos) {
+            for (std::size_t p = 0; p < count; ++p) {
+                a[p] = {};
+                for (std::size_t i = 0; i < N; ++i)
+                    a[p](i, i) = T(N - i) * T(1U << (p % 3));
+            }
+            measure(name, count, [&] {
+                for (std::size_t p = 0; p < count; ++p) {
+                    const auto result = symmetric_eigen(a[p]);
+                    if (!result)
+                        std::abort();
+                    eigen[p] = *result;
+                }
+                return eigen[count / 2].values[0];
+            }, checksum);
+            for (std::size_t p = 0; p < count; ++p) {
+                if (!eigen[p].converged || eigen[p].sweeps != 0)
+                    std::abort();
+                for (std::size_t j = 0; j < N; ++j)
+                    if (eigen[p].values[j] != a[p](N - 1 - j, N - 1 - j) ||
+                        eigen[p].vectors(N - 1 - j, j) != T(1))
+                        std::abort();
+            }
+        }
+    }
 }
 template <floating T, std::size_t Degree>
 void curve_cases(std::size_t count, double &checksum) {
@@ -213,6 +240,33 @@ void spline_cases(std::size_t count, double &checksum) {
     run("B-spline Bezier derivative", [&](T t) { return single->derivative(t); });
     run("NURBS Bezier span", [&](T t) { return rational->evaluate(t); });
 }
+template <floating T>
+void spline_creation_cases(double &checksum) {
+    constexpr std::size_t copies = 64;
+    for (std::size_t n : {4U, 33U, 257U, 4096U}) {
+        std::vector<vec<T, 3>> control(n);
+        std::vector<T> weights(n, T(1)), knots((n + 4) * copies);
+        for (std::size_t p = 0; p < copies; ++p)
+            for (std::size_t i = 0; i < n + 4; ++i)
+                knots[p * (n + 4) + i] = static_cast<T>(i / 4 + p);
+        const auto run = [&](const char *name, auto create) {
+            const std::string label = std::string(name) +
+                (std::same_as<T, float> ? " float " : " double ") + std::to_string(n);
+            measure(label, copies, [&] {
+                double sum{};
+                for (std::size_t p = 0; p < copies; ++p) {
+                    const auto view = create(std::span<const T>{knots}.subspan(p * (n + 4), n + 4));
+                    if (!view)
+                        std::abort();
+                    sum += static_cast<double>(view->domain_max());
+                }
+                return sum;
+            }, checksum);
+        };
+        run("B-spline create", [&](auto k) { return bspline_view<T, 3, 3>::create(control, k); });
+        run("NURBS create", [&](auto k) { return nurbs_view<T, 3, 3>::create(control, weights, k); });
+    }
+}
 } // namespace
 int main(int argc, char **argv) {
     std::size_t count = 65536;
@@ -249,6 +303,8 @@ int main(int argc, char **argv) {
     curve_cases<double, 16>(curves, checksum);
     spline_cases<float>(curves, checksum);
     spline_cases<double>(curves, checksum);
+    spline_creation_cases<float>(checksum);
+    spline_creation_cases<double>(checksum);
     std::printf("checksum=%.12g\n", checksum);
     return is_finite(checksum) ? 0 : 2;
 }

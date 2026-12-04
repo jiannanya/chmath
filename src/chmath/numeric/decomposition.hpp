@@ -4,29 +4,88 @@
 
 namespace chm {
 
+namespace detail {
+// Callers have already checked finiteness. Independent partial maxima allow
+// a column-major scan to use vector lanes without reassociating any sums.
+template <floating T, std::size_t R, std::size_t C>
+[[nodiscard]] T matrix_abs_max(const mat<T, R, C> &a) noexcept {
+    T scale{};
+    std::size_t i = 0;
+    if constexpr (R * C >= 256 && (std::same_as<T, float> || std::same_as<T, double>)) {
+        constexpr std::size_t lanes = 16;
+        std::array<T, lanes> maxima{};
+        for (; R * C - i >= lanes; i += lanes)
+            for (std::size_t j = 0; j < lanes; ++j)
+                maxima[j] = std::max(maxima[j], std::abs(a.elements[i + j]));
+        scale = *std::max_element(maxima.begin(), maxima.end());
+    }
+    for (; i < R * C; ++i)
+        scale = std::max(scale, std::abs(a.elements[i]));
+    return scale;
+}
+// The lower triangle of the normalized copy becomes L in place.
+template <floating T, std::size_t N>
+[[nodiscard]] inline std::optional<mat<T, N, N>>
+cholesky_factor(const mat<T, N, N> &a, T scale, T tolerance) noexcept {
+    auto l = a / scale;
+    // Normalized entries lie in [-1,1], so the absolute tolerance dominates.
+    for (std::size_t i = 0; i < N; ++i)
+        for (std::size_t j = 0; j < i; ++j) {
+            if constexpr (std::numeric_limits<T>::digits > std::numeric_limits<double>::digits) {
+                // Equal mirrored entries need no extended-precision subtraction.
+                if (l(i, j) == l(j, i))
+                    continue;
+            }
+            if (std::abs(l(i, j) - l(j, i)) > tolerance)
+                return std::nullopt;
+        }
+    // Accumulate each contiguous column in its original k order.
+    for (std::size_t j = 0; j < N; ++j) {
+        for (std::size_t k = 0; k < j; ++k) {
+            const T coefficient = l(j, k);
+            for (std::size_t i = j; i < N; ++i)
+                l(i, j) -= l(i, k) * coefficient;
+        }
+        const T sum = l(j, j);
+        if (sum <= tolerance)
+            return std::nullopt;
+        const T diagonal = std::sqrt(sum);
+        l(j, j) = diagonal;
+        for (std::size_t i = j + 1; i < N; ++i)
+            l(i, j) /= diagonal;
+    }
+    const T factor = std::sqrt(scale);
+    for (std::size_t j = 0; j < N; ++j) {
+        for (std::size_t i = 0; i < j; ++i)
+            l(i, j) = T(0);
+        for (std::size_t i = j; i < N; ++i)
+            l(i, j) *= factor;
+    }
+    if (!is_finite(l))
+        return std::nullopt;
+    return l;
+}
+} // namespace detail
+
 // Symmetric positive-definite factorization A=L*transpose(L).
 template <floating T, std::size_t N>
 [[nodiscard]] inline std::optional<mat<T, N, N>> cholesky(const mat<T, N, N> &a,
                                                           T tolerance = epsilon<T>) noexcept {
     if (!is_finite(a) || !is_finite(tolerance) || tolerance < T(0))
         return std::nullopt;
-    T scale{};
-    for (T v : a.elements)
-        scale = std::max(scale, std::abs(v));
-    if (scale == T(0))
-        return std::nullopt;
-    // Normalize once. transpose(a/scale) is bit-identical to transpose(a)/scale
-    // because both divide the same element by the same scale, so sharing the
-    // scaled copy removes two full-matrix divisions and two stack temporaries.
-    // Symmetry is then checked element-wise, which also avoids materializing a
-    // transpose.
-    const auto scaled = a / scale;
-    for (std::size_t i = 0; i < N; ++i)
-        for (std::size_t j = 0; j < i; ++j)
-            if (!detail::almost_equal_value(scaled(i, j), scaled(j, i), tolerance, tolerance))
-                return std::nullopt;
-    mat<T, N, N> l;
-    if constexpr (N <= 16) {
+    if constexpr (N < 16) {
+        // Preserve the unrolled scale scan and row reductions for small matrices.
+        T scale{};
+        for (T v : a.elements)
+            scale = std::max(scale, std::abs(v));
+        if (scale == T(0))
+            return std::nullopt;
+        const auto scaled = a / scale;
+        for (std::size_t i = 0; i < N; ++i)
+            for (std::size_t j = 0; j < i; ++j)
+                if (!detail::almost_equal_value(scaled(i, j), scaled(j, i), tolerance, tolerance))
+                    return std::nullopt;
+        mat<T, N, N> l;
         for (std::size_t i = 0; i < N; ++i)
             for (std::size_t j = 0; j <= i; ++j) {
                 T sum = scaled(i, j);
@@ -39,31 +98,16 @@ template <floating T, std::size_t N>
                 } else
                     l(i, j) = sum / l(j, j);
             }
+        l *= std::sqrt(scale);
+        if (!is_finite(l))
+            return std::nullopt;
+        return l;
     } else {
-        // Left-looking factorization: accumulate a whole contiguous column at
-        // once, retaining the original k order for every entry. The upper
-        // triangle stays zero and no additional matrix workspace is needed.
-        for (std::size_t j = 0; j < N; ++j) {
-            for (std::size_t i = j; i < N; ++i)
-                l(i, j) = scaled(i, j);
-            for (std::size_t k = 0; k < j; ++k) {
-                const T coefficient = l(j, k);
-                for (std::size_t i = j; i < N; ++i)
-                    l(i, j) -= l(i, k) * coefficient;
-            }
-            const T sum = l(j, j);
-            if (sum <= tolerance)
-                return std::nullopt;
-            const T diagonal = std::sqrt(sum);
-            l(j, j) = diagonal;
-            for (std::size_t i = j + 1; i < N; ++i)
-                l(i, j) /= diagonal;
-        }
+        const T scale = detail::matrix_abs_max(a);
+        if (scale == T(0))
+            return std::nullopt;
+        return detail::cholesky_factor(a, scale, tolerance);
     }
-    l *= std::sqrt(scale);
-    if (!is_finite(l))
-        return std::nullopt;
-    return l;
 }
 template <floating T, std::size_t R, std::size_t C>
     requires(R >= C)
@@ -196,9 +240,7 @@ least_squares(const mat<T, R, C> &a, const vec<T, R> &b, T tolerance = epsilon<T
     if (!is_finite(r))
         return std::nullopt;
     vec<T, C> x;
-    T scale{};
-    for (T v : a.elements)
-        scale = std::max(scale, std::abs(v));
+    const T scale = detail::matrix_abs_max(a);
     if (scale == T(0))
         return std::nullopt;
     for (std::size_t i = C; i-- > 0;) {
@@ -219,21 +261,119 @@ template <floating T, std::size_t N> struct symmetric_eigen_result {
     std::size_t sweeps{};
     bool converged = false;
 };
+namespace detail {
+// Without rotations, column j contains one unit entry. Carry its row through
+// exactly the original exchanges, including the ordering of repeated values.
+template <floating T, std::size_t N>
+inline void sort_unrotated_eigenpairs(symmetric_eigen_result<T, N> &result) noexcept {
+    // A strictly descending spectrum has a unique permutation. Mirror the
+    // identity columns directly without exchanging the intervening pairs.
+    bool descending = true;
+    for (std::size_t i = 1; i < N; ++i) {
+        if (!(result.values[i] < result.values[i - 1])) {
+            descending = false;
+            break;
+        }
+    }
+    if (descending) {
+        for (std::size_t i = 0; i < N / 2; ++i) {
+            const auto j = N - 1 - i;
+            std::swap(result.values[i], result.values[j]);
+            result.vectors(i, i) = result.vectors(j, j) = T(0);
+            result.vectors(i, j) = result.vectors(j, i) = T(1);
+        }
+        return;
+    }
+    std::array<std::size_t, N> rows;
+    for (std::size_t i = 0; i < N; ++i)
+        rows[i] = i;
+    for (std::size_t i = 0; i < N; ++i) {
+        auto value = result.values[i];
+        auto row = rows[i];
+        for (std::size_t j = i + 1; j < N; ++j) {
+            if (result.values[j] < value) {
+                std::swap(value, result.values[j]);
+                std::swap(row, rows[j]);
+            }
+        }
+        result.values[i] = value;
+        rows[i] = row;
+    }
+    for (std::size_t i = 0; i < N; ++i) {
+        result.vectors(i, i) = T(0);
+        result.vectors(rows[i], i) = T(1);
+    }
+}
+// In column-major storage exactly N off-diagonal entries separate consecutive
+// diagonal entries. Count complete zero gaps so normalization can reuse the scan.
+template <floating T, std::size_t N>
+[[nodiscard]] inline std::size_t zero_diagonal_gaps(const mat<T, N, N> &input) noexcept {
+    if (input(0, 1) != T(0) || input(1, 0) != T(0))
+        return 0;
+    for (std::size_t j = 0; j + 1 < N; ++j) {
+        const T *gap = input.data() + j * (N + 1) + 1;
+        unsigned nonzero = 0;
+        for (std::size_t k = 0; k < N; ++k)
+            nonzero |= static_cast<unsigned>(gap[k] != T(0));
+        if (nonzero != 0)
+            return j;
+    }
+    return N - 1;
+}
+
+template <floating T, std::size_t N>
+[[nodiscard]] inline bool finish_unrotated_eigenpairs(symmetric_eigen_result<T, N> &result) noexcept {
+    if (!is_finite(result.values))
+        return false;
+    if (!std::is_sorted(result.values.elements.begin(), result.values.elements.end()))
+        sort_unrotated_eigenpairs(result);
+    return true;
+}
+} // namespace detail
 template <floating T, std::size_t N>
 [[nodiscard]] inline std::optional<symmetric_eigen_result<T, N>>
 symmetric_eigen(const mat<T, N, N> &input, T tolerance = epsilon<T>,
                 std::size_t max_sweeps = 32) noexcept {
     if (!is_finite(input) || !is_finite(tolerance) || tolerance < T(0))
         return std::nullopt;
+    std::size_t gaps = 0;
+    if constexpr (N >= 16)
+        gaps = detail::zero_diagonal_gaps(input);
     T scale{};
-    for (T v : input.elements)
-        scale = std::max(scale, std::abs(v));
+    if (N >= 16 && gaps == N - 1) {
+        for (std::size_t i = 0; i < N; ++i)
+            scale = std::max(scale, std::abs(input(i, i)));
+    } else {
+        scale = detail::matrix_abs_max(input);
+    }
     symmetric_eigen_result<T, N> result;
     if (scale == T(0)) {
         result.converged = true;
         return result;
     }
-    auto a = input / scale;
+    if constexpr (N >= 16) {
+        if (gaps == N - 1) {
+            result.converged = true;
+            // Retain the rounding of the scaled Jacobi solver.
+            for (std::size_t i = 0; i < N; ++i)
+                result.values[i] = (input(i, i) / scale) * scale;
+            if (!detail::finish_unrotated_eigenpairs(result))
+                return std::nullopt;
+            return result;
+        }
+    }
+    auto a = N < 16 ? input / scale : input;
+    if constexpr (N >= 16) {
+        if (gaps == 0) {
+            a /= scale;
+        } else {
+            // Division by a finite positive scale preserves both signs of zero.
+            for (std::size_t i = 0; i < gaps; ++i)
+                a(i, i) /= scale;
+            for (std::size_t k = gaps * (N + 1); k < a.elements.size(); ++k)
+                a.elements[k] /= scale;
+        }
+    }
     // Symmetry validation and symmetrization in one pass: element (i,j) of
     // (a + transpose(a))/2 is (a(i,j) + a(j,i))/2, and checking the upper
     // triangle against its mirror is exactly the almost_equal(a, transpose(a))
@@ -298,6 +438,13 @@ symmetric_eigen(const mat<T, N, N> &input, T tolerance = epsilon<T>,
     }
     for (std::size_t i = 0; i < N; ++i)
         result.values[i] = a(i, i) * scale;
+    if constexpr (N >= 16) {
+        if (result.sweeps == 0) {
+            if (!detail::finish_unrotated_eigenpairs(result))
+                return std::nullopt;
+            return result;
+        }
+    }
     // Ascending sort by exchanging the eigenvalue together with its eigenvector
     // column element by element; the previous form rebuilt three column
     // temporaries per exchange.

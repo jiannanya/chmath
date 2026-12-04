@@ -171,22 +171,54 @@ template <floating T, std::size_t N, std::size_t UDegree, std::size_t VDegree> s
 
 namespace detail {
 template <floating T, std::size_t Degree>
-[[nodiscard]] bool valid_knots(std::span<const T> knots, std::size_t count) noexcept {
-    if (count < Degree + 1 || count > std::numeric_limits<std::size_t>::max() - Degree - 1 ||
-        knots.size() != count + Degree + 1)
+[[nodiscard]] bool valid_knot_intervals(std::span<const T> knots, std::size_t count) noexcept {
+    if (!(knots.back() <= std::numeric_limits<T>::max() && knots[Degree] < knots[count]))
         return false;
-    std::size_t multiplicity = 0;
-    T previous{};
-    for (std::size_t i = 0; i < knots.size(); ++i) {
-        const T k = knots[i];
-        if (!is_finite(k) || (i > 0 && k < previous))
-            return false;
-        multiplicity = i > 0 && k == previous ? multiplicity + 1 : 1;
-        if (multiplicity > Degree + 1)
-            return false;
-        previous = k;
+    if (count == Degree + 1) {
+        // The strict middle boundary separates two runs of at most Degree+1.
+        unsigned ordered = 1;
+        for (std::size_t i = 1; i <= Degree; ++i) {
+            ordered &= static_cast<unsigned>(knots[i - 1] <= knots[i]);
+            ordered &= static_cast<unsigned>(knots[count + i - 1] <= knots[count + i]);
+        }
+        return ordered != 0;
     }
-    return knots[Degree] < knots[count];
+    for (std::size_t i = 2; i <= Degree; ++i)
+        if (!(knots[i - 1] <= knots[i]))
+            return false;
+    // For ordered finite knots, strict ordering Degree+1 positions apart is
+    // equivalent to the multiplicity limit. Ordered comparisons reject NaNs.
+    const auto ordered = [&](std::size_t i) {
+        return static_cast<unsigned>(knots[i - 1] <= knots[i]) &
+               static_cast<unsigned>(knots[i - Degree - 1] < knots[i]);
+    };
+    std::size_t i = Degree + 1;
+    // The shortest valid knot vector has 2*(Degree+1) entries. Check the
+    // first few complete windows before entering the vectorizable blocks.
+    constexpr std::size_t prefix = Degree + 1 + std::min<std::size_t>(Degree + 1, 4);
+    for (; i < prefix; ++i)
+        if (!ordered(i))
+            return false;
+    constexpr std::size_t block = 16;
+    for (; knots.size() - i >= block; i += block) {
+        unsigned valid = 1;
+        for (std::size_t j = 0; j < block; ++j)
+            valid &= ordered(i + j);
+        if (!valid)
+            return false;
+    }
+    for (; i < knots.size(); ++i)
+        if (!ordered(i))
+            return false;
+    return true;
+}
+template <floating T, std::size_t Degree>
+[[nodiscard]] bool valid_knots(std::span<const T> knots, std::size_t count) noexcept {
+    if (knots.size() < 2 || !(knots[0] <= knots[1]))
+        return false;
+    return knots.front() >= std::numeric_limits<T>::lowest() && count >= Degree + 1 &&
+           count <= std::numeric_limits<std::size_t>::max() - Degree - 1 &&
+           knots.size() == count + Degree + 1 && valid_knot_intervals<T, Degree>(knots, count);
 }
 template <floating T, std::size_t Degree>
 [[nodiscard]] std::size_t knot_span(std::span<const T> knots, std::size_t count, T u) noexcept {

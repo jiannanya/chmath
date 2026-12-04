@@ -133,3 +133,50 @@ CH_TEST(nurbs_exact_quarter_circle) {
     CHECK(polynomial);
     NEAR(*polynomial->evaluate(0.7), (bezier<double, 2, 2>{control}.evaluate(0.7)), 1e-12);
 }
+
+CH_TEST(spline_knot_validation_windows) {
+    const auto check = []<std::size_t Degree, std::size_t Count>() {
+        std::array<vec3d, Count> points{};
+        std::array<double, Count> weights;
+        weights.fill(1);
+        std::array<double, Count + Degree + 1> knots;
+        for (std::size_t i = 0; i < knots.size(); ++i)
+            knots[i] = static_cast<double>(i / (Degree + 1));
+        const auto verify = [&](bool valid) {
+            CHECK((bspline_view<double, 3, Degree>::create(points, knots).has_value() == valid));
+            CHECK((nurbs_view<double, 3, Degree>::create(points, weights, knots).has_value() == valid));
+        };
+        verify(true);
+        for (std::size_t i = 0; i < knots.size(); ++i) {
+            const auto saved = knots[i];
+            for (double bad : {std::numeric_limits<double>::quiet_NaN(),
+                               std::numeric_limits<double>::infinity(),
+                               -std::numeric_limits<double>::infinity()}) {
+                knots[i] = bad;
+                verify(false);
+            }
+            knots[i] = saved;
+        }
+        // Extend a legal run by one, including across a validation block boundary.
+        for (std::size_t i = Degree + 1; i < knots.size(); i += Degree + 1) {
+            const double saved = knots[i];
+            knots[i] = knots[i - 1];
+            verify(false);
+            knots[i] = saved;
+        }
+        for (std::size_t i = 1; i < knots.size(); ++i) {
+            const double saved = knots[i];
+            knots[i] = std::nextafter(knots[i - 1], -std::numeric_limits<double>::infinity());
+            verify(false);
+            knots[i] = saved;
+        }
+    };
+    check.template operator()<0, 1>();
+    check.template operator()<0, 17>();
+    check.template operator()<3, 4>();
+    check.template operator()<3, 15>();
+    check.template operator()<3, 16>();
+    check.template operator()<3, 65>();
+    check.template operator()<32, 33>();
+    check.template operator()<32, 97>();
+}

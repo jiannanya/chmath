@@ -193,7 +193,7 @@ int main() {
                     (*spline->evaluate(t))[0] + (*rational->evaluate(t))[1] + integral->value +
                     (*solved)[0] + hit->enter + x[0];
     }
-    std::array<aabb3d, 97> batch_boxes;
+    std::array<aabb3d, 4103> batch_boxes;
     std::array<containment, batch_boxes.size()> visibility;
     for (std::size_t i = 0; i < batch_boxes.size(); ++i) {
         const vec3d center{double(i % 3), 0, -double(i)};
@@ -202,12 +202,21 @@ int main() {
     const auto projected = *extract_frustum(*perspective(1., 1., 0.1, 100.));
     auto clipped = projected;
     clipped.active_mask &= 31U;
-    for (const auto &f : {*extract_frustum(mat4d::identity()), projected, clipped}) {
+    const auto rotated = *extract_frustum(to_matrix(rotation(from_euler_xyz(vec3d{0.3, -0.7, 1.1}))));
+    batch_boxes[4096] = {};
+    for (const auto &f : {*extract_frustum(mat4d::identity()), projected, clipped, rotated}) {
         if (!classify_batch(f, std::span<const aabb3d>{batch_boxes}, std::span<containment>{visibility}))
             return 18;
         for (auto v : visibility)
             checksum += static_cast<int>(v);
     }
+    mat<double, 16, 16> descending;
+    for (std::size_t i = 0; i < 16; ++i)
+        descending(i, i) = static_cast<double>(16 - i);
+    const auto eig = symmetric_eigen(descending);
+    if (!eig || !eig->converged || eig->sweeps != 0)
+        return 19;
+    checksum += eig->vectors(15, 0);
     const auto allocations = allocation_count.load() - before;
     std::printf("core operations: %zu heap allocations, checksum=%.9f\n", allocations, checksum);
     return allocations == 0 && is_finite(checksum) && checksum > 0 ? 0 : 10;

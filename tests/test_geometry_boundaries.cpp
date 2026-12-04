@@ -198,15 +198,33 @@ CH_TEST(geometry_frustum_batch_matches_plane_tests) {
         boxes[5] = {V{-tiny}, V{tiny}};
         boxes[6] = {V{T(1)}, V{T(1)}};
         boxes[7] = {V{std::nextafter(T(1), inf)}, V{T(2)}};
+        std::array<V, count> points;
+        std::array<sphere<T>, count> spheres;
+        for (std::size_t i = 0; i < count; ++i) {
+            points[i] = boxes[i].lower;
+            spheres[i] = {points[i], T(0.25)};
+        }
+        points[8] = V{inf};
+        spheres[8] = {V{huge}, huge};
+        spheres[9] = {V{}, nan};
+        spheres[10] = {V{}, -tiny};
+        spheres[11] = {V{}, inf};
+        spheres[12] = {V{T(1.25), T(0), T(0.5)}, T(0.25)};
+        spheres[13] = {spheres[12].center, std::nextafter(T(0.25), T(0))};
         auto f = *extract_frustum(mat<T, 4, 4>::identity());
-        const auto verify = [&] {
+        const auto verify_shapes = [&]<class Shape>(const std::array<Shape, count> &shapes) {
             std::array<containment, count> result;
-            for (std::size_t n : {std::size_t(63), std::size_t(64), boxes.size()}) {
-                CHECK(classify_batch(f, std::span<const aabb<T>>{boxes}.first(n),
+            for (std::size_t n : {std::size_t(63), std::size_t(64), shapes.size()}) {
+                CHECK(classify_batch(f, std::span<const Shape>{shapes}.first(n),
                                      std::span<containment>{result}.first(n)));
                 for (std::size_t i = 0; i < n; ++i)
-                    CHECK(result[i] == classify(f, boxes[i]));
+                    CHECK(result[i] == classify(f, shapes[i]));
             }
+        };
+        const auto verify = [&] {
+            verify_shapes(boxes);
+            verify_shapes(points);
+            verify_shapes(spheres);
         };
         for (unsigned mask = 0; mask < 64; ++mask) {
             f.active_mask = static_cast<std::uint8_t>(mask);
@@ -217,6 +235,22 @@ CH_TEST(geometry_frustum_batch_matches_plane_tests) {
             V{T(0.3), T(-0.7), T(1.1)}))));
         for (unsigned mask = 0; mask < 64; ++mask) {
             f.active_mask = static_cast<std::uint8_t>(mask);
+            verify();
+        }
+        // Put each point on or one ULP beside an oblique plane. Radius is
+        // chosen from the scalar distance to exercise rounded sphere tangencies.
+        f.active_mask = 1;
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const auto &plane = f.planes[0];
+            for (std::size_t i = 0; i < count; ++i) {
+                V p{test::sample<T>(), test::sample<T>(), test::sample<T>()};
+                p[axis] -= plane.signed_distance(p) / plane.normal[axis];
+                if (i % 3 != 0)
+                    p[axis] = std::nextafter(p[axis], i % 3 == 1 ? inf : -inf);
+                points[i] = p;
+                const T d = std::abs(plane.signed_distance(p));
+                spheres[i] = {p, i % 2 == 0 ? d : std::nextafter(d, inf)};
+            }
             verify();
         }
         f = aligned;
@@ -241,4 +275,202 @@ CH_TEST(geometry_frustum_batch_matches_plane_tests) {
     };
     compare.template operator()<float>();
     compare.template operator()<double>();
+}
+CH_TEST(geometry_perspective_batch_matches_scalar_at_plane_boundaries) {
+    const auto check = []<class T>() {
+        using V = vec<T, 3>;
+        const T inf = std::numeric_limits<T>::infinity();
+        const T max = std::numeric_limits<T>::max();
+        constexpr std::size_t count = 4129;
+        std::array<aabb<T>, count> boxes;
+        std::array<containment, count> output;
+        for (const auto hand : {handedness::left, handedness::right})
+            for (const auto direction : {depth_direction::forward, depth_direction::reverse})
+                for (const auto range : {depth_range::zero_to_one, depth_range::minus_one_to_one})
+                    for (const T far : {T(50), inf})
+                        for (const T aspect : {T(1), T(1.7)}) {
+                            const auto projection = perspective(T(1.1), aspect, T(0.125), far,
+                                                                hand, range, direction);
+                            CHECK(projection);
+                            auto f = extract_frustum(*projection, range);
+                            CHECK(f);
+                            for (std::size_t j = 4; j < 6; ++j)
+                                if ((f->active_mask & (1U << j)) == 0)
+                                    f->planes[j] = {V{std::numeric_limits<T>::quiet_NaN()}, inf};
+                            for (std::size_t i = 0; i < boxes.size(); ++i) {
+                                const auto &face = f->planes[i % 4];
+                                const std::size_t axis = i % 4 < 2 ? 0 : 1;
+                                V p{};
+                                p[2] = (hand == handedness::left ? T(1) : T(-1)) *
+                                       (T(1) + std::abs(test::sample<T>()));
+                                p[axis] = -face.normal[2] * p[2] / face.normal[axis];
+                                if (i % 3)
+                                    p[axis] = std::nextafter(p[axis], i % 3 == 1 ? inf : -inf);
+                                const V delta{i % 5 == 0 ? T(0.02) : T(0)};
+                                boxes[i] = {p - delta, p + delta};
+                            }
+                            boxes[1] = {V{-max}, V{max}};
+                            boxes[2] = {};
+                            boxes[16].upper[1] = inf;
+                            boxes[31].lower[0] = std::numeric_limits<T>::quiet_NaN();
+                            boxes[127] = {V{}, V{std::numeric_limits<T>::denorm_min()}};
+                            boxes[4064].upper[1] = -inf; // Invalid first box of a late block.
+                            for (std::size_t n : {63U, 64U, 127U, 128U, 255U, 256U,
+                                                  257U, 1024U, 4095U, 4096U, 4129U}) {
+                                CHECK(classify_batch(*f, std::span<const aabb<T>>{boxes}.first(n),
+                                                     std::span<containment>{output}.first(n)));
+                                for (std::size_t i = 0; i < n; ++i)
+                                    CHECK(output[i] == classify(*f, boxes[i]));
+                            }
+                        }
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
+    // At this contact the two orders of contracting a multiply-add have
+    // opposite signs. Compare against the scalar oracle under each FP mode.
+    frustum<double> f;
+    f.active_mask = 63;
+    f.planes = {plane<double>{{0.93485553537262489, 0, -0.35502834814020517}, 0},
+                plane<double>{{-0.93485553537262489, 0, -0.35502834814020517}, 0},
+                plane<double>{{0, 0.9458584949256873, -0.32457927779960594}, 0},
+                plane<double>{{0, -0.9458584949256873, -0.32457927779960594}, 0},
+                plane<double>{{0, 0, -1}, -0.01}, plane<double>{{0, 0, 1}, 999999.99387301074}};
+    const vec3d contact{31.991180060127853, 4.417995582932889, -84.238714792718923};
+    std::array<aabb3d, 4096> boxes;
+    boxes.fill({contact, contact});
+    std::array<containment, 4096> output;
+    CHECK(classify_batch(f, std::span<const aabb3d>{boxes}, std::span{output}));
+    for (std::size_t i = 0; i < boxes.size(); ++i)
+        CHECK(output[i] == classify(f, boxes[i]));
+    frustum<float> infinite;
+    infinite.active_mask = 31;
+    constexpr float x = 0x1.b47e1ap-1f, z = 0x1.0b9daap-1f;
+    infinite.planes = {plane<float>{{x, 0, z}, 0}, plane<float>{{-x, 0, z}, 0},
+                       plane<float>{{0, x, z}, 0}, plane<float>{{0, -x, z}, 0},
+                       plane<float>{{0, 0, 1}, -0.125f}, plane<float>{}};
+    const vec3f on_side{0x1.2674ap+2f, 0, 0x1.e044ecp+2f};
+    std::array<aabb3f, 4096> points;
+    points.fill({on_side, on_side});
+    CHECK(classify_batch(infinite, std::span<const aabb3f>{points}, std::span{output}));
+    for (std::size_t i = 0; i < points.size(); ++i)
+        CHECK(output[i] == classify(infinite, points[i]));
+}
+CH_TEST(geometry_parallel_plane_batch_matches_scalar) {
+    const auto run = []<class T>() {
+        using V = vec<T, 3>;
+        constexpr std::size_t count = 4103;
+        std::array<aabb<T>, count> boxes;
+        std::array<containment, count> output;
+        auto f = *extract_frustum(to_matrix(rotation(from_euler_xyz(V{T(0.3), T(-0.7), T(1.1)}))));
+        const T inf = std::numeric_limits<T>::infinity();
+        const T max = std::numeric_limits<T>::max();
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto &face = f.planes[i % 6];
+            V p{test::sample<T>(), test::sample<T>(), test::sample<T>()};
+            p[0] -= face.signed_distance(p) / face.normal[0];
+            if (i % 3)
+                p[0] = std::nextafter(p[0], i % 3 == 1 ? inf : -inf);
+            boxes[i] = {p, p + V{i % 5 == 0 ? T(0.25) : T(0)}};
+        }
+        boxes[8] = {};
+        boxes[31] = {V{-max}, V{max}};
+        boxes[32].upper[2] = std::numeric_limits<T>::quiet_NaN();
+        const auto verify = [&] {
+            for (std::size_t n : {255U, 256U, 257U, 4103U}) {
+                CHECK(classify_batch(f, std::span<const aabb<T>>{boxes}.first(n),
+                                     std::span<containment>{output}.first(n)));
+                for (std::size_t i = 0; i < n; ++i)
+                    CHECK(output[i] == classify(f, boxes[i]));
+            }
+        };
+        verify();
+        f.planes[0].offset = T(-4);
+        verify();
+        f.planes[1].normal[0] = std::nextafter(f.planes[1].normal[0], inf);
+        verify();
+        f.active_mask = 31;
+        verify();
+    };
+    run.template operator()<float>();
+    run.template operator()<double>();
+}
+CH_TEST(geometry_sparse_box_batches_match_scalar) {
+    const auto check = []<class T>() {
+        using V = vec<T, 3>;
+        const auto projection = *perspective(T(1), T(1.7), T(0.1), T(100));
+        const auto perspective_frustum = *extract_frustum(projection);
+        auto partial = perspective_frustum;
+        partial.active_mask &= ~1U;
+        partial.planes[0].normal[0] = std::numeric_limits<T>::quiet_NaN();
+        const auto rotated = *extract_frustum(to_matrix(rotation(from_euler_xyz(V{T(.2), T(.6), T(.3)}))));
+        const aabb<T> inside{{T(-.01), T(-.01), T(-3.1)}, {T(.01), T(.01), T(-2.9)}};
+        const aabb<T> crossing{{T(-.01), T(-.01), T(-.12)}, {T(.01), T(.01), T(-.08)}};
+        std::array<aabb<T>, 4097> boxes;
+        std::array<containment, 4099> output;
+        for (const auto &f : {perspective_frustum, partial, rotated}) {
+            for (std::size_t n : {63U, 64U, 65U, 71U, 129U, 4097U}) {
+                for (std::size_t pos = 0; pos < 64; ++pos) {
+                    auto input = std::span{boxes}.first(n);
+                    const auto axis = pos % 3;
+                    aabb<T> empty{V{}, V{}};
+                    switch (pos % 4) {
+                    case 0: empty.lower[axis] = T(1); break;
+                    case 1: empty.upper[axis] = std::numeric_limits<T>::quiet_NaN(); break;
+                    case 2: empty.lower[axis] = -std::numeric_limits<T>::infinity(); break;
+                    case 3: empty.upper[axis] = std::numeric_limits<T>::infinity(); break;
+                    }
+                    std::fill(input.begin(), input.end(), empty);
+                    input[pos % n] = inside;
+                    if (pos % 4 == 1)
+                        input.back() = crossing;
+                    if (pos % 4 == 2)
+                        std::fill(input.begin() + n / 2, input.end(), crossing);
+                    if (pos % 4 == 3)
+                        input[n - 2].upper[axis] = std::numeric_limits<T>::infinity();
+                    std::fill_n(output.begin(), n + 2, containment::intersecting);
+                    CHECK(classify_batch(f, std::span<const aabb<T>>{input},
+                                         std::span{output}.subspan(1, n)));
+                    CHECK(output[0] == containment::intersecting);
+                    CHECK(output[n + 1] == containment::intersecting);
+                    for (std::size_t i = 0; i < n; ++i)
+                        CHECK(output[i + 1] == classify(f, input[i]));
+                }
+            }
+        }
+        for (std::size_t survivor : {0U, 1U, 2U, 15U, 16U, 17U, 2047U, 4096U}) {
+            auto unordered = inside;
+            unordered.lower[0] = std::numeric_limits<T>::quiet_NaN();
+            boxes.fill(unordered);
+            boxes[survivor] = crossing;
+            CHECK(classify_batch(perspective_frustum, std::span<const aabb<T>>{boxes},
+                                 std::span{output}.first(boxes.size())));
+            for (std::size_t i = 0; i < boxes.size(); ++i)
+                CHECK(output[i] == classify(perspective_frustum, boxes[i]));
+        }
+        const auto inf = std::numeric_limits<T>::infinity();
+        for (auto hand : {handedness::left, handedness::right}) {
+            const auto unbounded = *extract_frustum(*perspective(T(1), T(1.7), T(.1), inf, hand));
+            const T depth = hand == handedness::left ? T(3) : T(-3);
+            for (std::size_t axis = 0; axis < 2; ++axis) {
+                for (T sign : {T(-1), T(1)}) {
+                    V outside{T(0), T(0), depth};
+                    outside[axis] = sign * T(100);
+                    V contact{T(0), T(0), depth};
+                    const auto &face = unbounded.planes[2 * axis + (sign > 0)];
+                    contact[axis] = -face.normal[2] * depth / face.normal[axis];
+                    for (std::size_t stop : {1U, 2U, 31U, 63U, 64U, 65U, 4096U}) {
+                        boxes.fill({outside, outside});
+                        boxes[stop] = {contact, contact};
+                        boxes[stop / 2].lower[axis] = -inf;
+                        CHECK(classify_batch(unbounded, std::span<const aabb<T>>{boxes},
+                                             std::span{output}.first(boxes.size())));
+                        for (std::size_t i = 0; i < boxes.size(); ++i)
+                            CHECK(output[i] == classify(unbounded, boxes[i]));
+                    }
+                }
+            }
+        }
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
 }
