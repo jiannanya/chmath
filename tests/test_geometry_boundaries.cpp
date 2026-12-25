@@ -69,6 +69,22 @@ CH_TEST(geometry_ray_sphere_zero_radius_hit) {
     CHECK(h);
     NEAR(h->enter, 2.0, 1e-13);
 }
+CH_TEST(geometry_ray_sphere_scaled_parameter_extremes) {
+    const auto check = []<floating T>() {
+        const T huge = std::ldexp(T(1), std::numeric_limits<T>::max_exponent - 1);
+        const auto large = intersect(ray<T>{{huge, 0, 0}, {-huge, 0, 0}},
+                                     sphere<T>{{-huge, 0, 0}, huge / T(2)});
+        CHECK(large);
+        NEAR(large->enter, T(1.5), epsilon<T>);
+        NEAR(large->exit, T(2.5), epsilon<T>);
+
+        const T tiny = std::numeric_limits<T>::denorm_min();
+        const auto small = intersect(ray<T>{{}, {tiny, 0, 0}}, sphere<T>{{}, tiny}, T(-2));
+        CHECK(small && small->enter == T(-1) && small->exit == T(1));
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
+}
 CH_TEST(geometry_sphere_overlap_overflow_separated) {
     CHECK(!overlaps(sphered{{1e308, 0, 0}, 9e307}, sphered{{-1e308, 0, 0}, 9e307}));
 }
@@ -150,6 +166,24 @@ CH_TEST(geometry_obb_nonorthogonal_axes_rejected) {
     b.axes(0, 1) = 0.1;
     CHECK(!b.valid());
     CHECK(!overlaps(b, b));
+}
+CH_TEST(geometry_obb_valid_matches_gram_matrix) {
+    constexpr obb<double> box{{}, {1, 1, 1}};
+    static_assert(box.valid(0.0));
+    auto b = box;
+    for (double value : {0.0, 0.125, -0.125, 1.0, boundary::maximum}) {
+        b.axes = box.axes;
+        b.axes(2, 0) = value;
+        for (double tolerance : {0.0, 0.125, 1.0, boundary::maximum, -1.0, boundary::nan}) {
+            const bool expected =
+                almost_equal(transpose(b.axes) * b.axes, mat3d::identity(), tolerance, tolerance);
+            CHECK(b.valid(tolerance) == expected);
+        }
+    }
+    b.axes(2, 0) = boundary::inf;
+    CHECK(!b.valid(boundary::maximum));
+    b.axes(2, 0) = boundary::nan;
+    CHECK(!b.valid(boundary::maximum));
 }
 CH_TEST(geometry_obb_zero_extent_point_contact) {
     const obb<double> a{{}, {}, mat3d::identity()}, b{{}, {1, 1, 1}, mat3d::identity()};
@@ -239,7 +273,6 @@ CH_TEST(geometry_frustum_batch_matches_plane_tests) {
         }
         // Put each point on or one ULP beside an oblique plane. Radius is
         // chosen from the scalar distance to exercise rounded sphere tangencies.
-        f.active_mask = 1;
         for (std::size_t axis = 0; axis < 3; ++axis) {
             const auto &plane = f.planes[0];
             for (std::size_t i = 0; i < count; ++i) {
@@ -251,7 +284,13 @@ CH_TEST(geometry_frustum_batch_matches_plane_tests) {
                 const T d = std::abs(plane.signed_distance(p));
                 spheres[i] = {p, i % 2 == 0 ? d : std::nextafter(d, inf)};
             }
-            verify();
+            for (unsigned mask : {1U, 31U, 63U}) {
+                f.active_mask = static_cast<std::uint8_t>(mask);
+                verify_shapes(points);
+                verify_shapes(spheres);
+            }
+            f.active_mask = 1;
+            verify_shapes(boxes);
         }
         f = aligned;
         // Duplicate and contradictory half-spaces can still intersect a wide box.

@@ -1,5 +1,6 @@
 #include "test.hpp"
 #include <chmath/curves/curves.hpp>
+#include <chmath/curves/polynomial.hpp>
 
 using namespace chm;
 constexpr bezier<double, 2, 1> constexpr_line{{vec2d{1, 2}, vec2d{3, 4}}};
@@ -39,6 +40,31 @@ CH_TEST(bezier_patch_and_partials) {
     NEAR(patch.evaluate(0.5, 0.5), vec3d{1, 1.5, 0.5}, 1e-14);
     NEAR(patch.derivative_u(0.5, 0.5), vec3d{2, 0, 1}, 1e-14);
     NEAR(patch.derivative_v(0.5, 0.5), vec3d{0, 3, 1}, 1e-14);
+
+    // Linear controls give an exact reference through repeated reductions.
+    bezier_patch<double, 2, 64, 1> wide;
+    for (std::size_t i = 0; i <= 64; ++i) {
+        wide.control[0][i] = {double(i), 0};
+        wide.control[1][i] = {double(i), 2};
+    }
+    bezier_patch<double, 2, 1, 64> tall;
+    for (std::size_t j = 0; j <= 64; ++j)
+        tall.control[j] = {wide.control[0][j], wide.control[1][j]};
+    const bezier<double, 2, 64> row{wide.control[0]};
+    for (double u : {-0.25, 0.0, 0.5, 1.0, 1.25}) {
+        const auto sample = row.evaluate_with_derivative(u);
+        CHECK(sample.position == vec2d{64 * u, 0});
+        CHECK(sample.derivative == vec2d{64, 0});
+        CHECK(wide.evaluate(u, 0.5) == vec2d{64 * u, 1});
+        CHECK(wide.derivative_u(u, 0.5) == vec2d{64, 0});
+        CHECK(tall.evaluate(0.5, u) == vec2d{64 * u, 1});
+        CHECK(tall.derivative_u(0.5, u) == vec2d{0, 2});
+        CHECK(tall.derivative_v(0.5, u) == vec2d{64, 0});
+    }
+    const auto [left, right] = row.split(1.0);
+    CHECK(left.control == row.control);
+    for (const auto &point : right.control)
+        CHECK(point == row.control.back());
 }
 CH_TEST(bspline_matches_bezier_and_derivative) {
     const std::array control{vec3d{0, 0, 0}, vec3d{1, 3, 0}, vec3d{3, 2, 1}, vec3d{4, 0, 2}};
@@ -100,6 +126,35 @@ CH_TEST(bspline_repeated_knots_and_nonclamped) {
     CHECK(line);
     CHECK(line->derivative(0.0) == vec2d{2, 4});
     CHECK(line->derivative(1.0) == vec2d{2, 4});
+}
+CH_TEST(degree_zero_spline_validated_float_controls) {
+    const float tiny = std::numeric_limits<float>::denorm_min();
+    const float huge = std::numeric_limits<float>::max();
+    const std::array control{vec2f{-0.0F, tiny}, vec2f{1, 2}, vec2f{huge, -0.0F}};
+    const std::array weights{tiny, 1.0F, huge};
+    const std::array knots{0.0F, 1.0F, 2.0F, 3.0F};
+    const auto polynomial = bspline_view<float, 2, 0>::create(control, knots);
+    const auto rational = nurbs_view<float, 2, 0>::create(control, weights, knots);
+    CHECK(polynomial && rational);
+    const auto check = [&](const auto &curve) {
+        const auto first = curve.evaluate(0);
+        CHECK(first && *first == control[0] && std::signbit((*first)[0]));
+        CHECK(curve.evaluate(1) == control[1]);
+        for (float t : {2.0F, 3.0F}) {
+            const auto last = curve.evaluate(t);
+            CHECK(last && *last == control[2] && std::signbit((*last)[1]));
+        }
+        CHECK(!curve.evaluate(-1));
+        CHECK(!curve.evaluate(4));
+        CHECK(!curve.evaluate(std::numeric_limits<float>::quiet_NaN()));
+    };
+    check(*polynomial);
+    check(*rational);
+
+    const auto single = nurbs_view<float, 2, 0>::create(
+        std::span{control}.first<1>(), std::span{weights}.first<1>(), std::span{knots}.first<2>());
+    CHECK(single && single->evaluate(0) == control[0] && single->evaluate(1) == control[0]);
+    CHECK(!single->evaluate(2));
 }
 CH_TEST(nurbs_exact_quarter_circle) {
     const std::array control{vec2d{1, 0}, vec2d{1, 1}, vec2d{0, 1}};
@@ -179,4 +234,112 @@ CH_TEST(spline_knot_validation_windows) {
     check.template operator()<3, 65>();
     check.template operator()<32, 33>();
     check.template operator()<32, 97>();
+}
+
+CH_TEST(spline_control_and_weight_validation_windows) {
+    const auto check = []<class T, std::size_t Count>() {
+        std::array<vec<T, 3>, Count> points{};
+        std::array<T, Count> weights;
+        weights.fill(T(1));
+        std::array<T, Count + 4> knots;
+        for (std::size_t i = 0; i < knots.size(); ++i)
+            knots[i] = static_cast<T>(i / 4);
+        using bspline = bspline_view<T, 3, 3>;
+        using nurbs = nurbs_view<T, 3, 3>;
+        const T nan = std::numeric_limits<T>::quiet_NaN();
+        const T inf = std::numeric_limits<T>::infinity();
+        CHECK(bspline::create(points, knots));
+        CHECK(nurbs::create(points, weights, knots));
+        for (std::size_t i = 0; i < Count; ++i) {
+            for (T bad : {nan, inf, -inf}) {
+                points[i][i % 3] = bad;
+                CHECK(!bspline::create(points, knots));
+                CHECK(!nurbs::create(points, weights, knots));
+            }
+            points[i][i % 3] = std::numeric_limits<T>::max();
+            for (T bad : {nan, inf, -inf, -T(1), -T(0)}) {
+                weights[i] = bad;
+                CHECK(!nurbs::create(points, weights, knots));
+            }
+            weights[i] = std::numeric_limits<T>::denorm_min();
+        }
+        CHECK(bspline::create(points, knots));
+        CHECK(nurbs::create(points, weights, knots));
+    };
+    check.template operator()<float, 31>();
+    check.template operator()<float, 32>();
+    check.template operator()<double, 43>();
+};
+
+CH_TEST(wide_bezier_coordinate_blocks_and_endpoints) {
+    const auto check = []<class T, std::size_t N, std::size_t D>() {
+        bezier<T, N, D> b;
+        for (auto &point : b.control)
+            for (T &x : point.elements)
+                x = test::sample<T>();
+        b.control.front()[0] = -std::numeric_limits<T>::max();
+        b.control[1][0] = std::numeric_limits<T>::max();
+        b.control.back()[N - 1] = -T(0);
+        const auto derivative = b.derivative();
+        for (T t : {T(0), T(0.375), T(1), T(1.25)}) {
+            const auto value = b.evaluate(t);
+            const auto sample = b.evaluate_with_derivative(t);
+            const auto halves = b.split(t);
+            for (std::size_t i = 0; i < N; ++i) {
+                bezier<T, 1, D> scalar_curve;
+                for (std::size_t j = 0; j <= D; ++j)
+                    scalar_curve.control[j][0] = b.control[j][i];
+                const auto ref = scalar_curve.evaluate_with_derivative(t);
+                const auto split = scalar_curve.split(t);
+                const auto same = [](T x, T y) {
+                    return (std::isnan(x) && std::isnan(y)) || almost_equal(x, y);
+                };
+                CHECK(same(value[i], ref.position[0]));
+                CHECK(same(sample.position[i], ref.position[0]));
+                CHECK(same(sample.derivative[i], ref.derivative[0]));
+                for (std::size_t j = 0; j <= D; ++j) {
+                    CHECK(same(halves.first.control[j][i], split.first.control[j][0]));
+                    CHECK(same(halves.second.control[j][i], split.second.control[j][0]));
+                }
+                CHECK(same(derivative.control[0][i], scalar_curve.derivative().control[0][0]));
+            }
+        }
+        CHECK(std::signbit(b.evaluate(T(1))[N - 1]));
+    };
+    check.template operator()<float, 385, 2>();
+    check.template operator()<float, 387, 3>();
+    check.template operator()<double, 192, 2>();
+    check.template operator()<double, 193, 3>();
+}
+
+CH_TEST(wide_cubic_polynomial_and_tangents) {
+    using B = bezier<double, 193, 3>;
+    using P = cubic_polynomial<double, 193>;
+    constexpr auto endpoint = [] {
+        B b;
+        b.control.back()[192] = 2;
+        return b.evaluate_with_derivative(1.0);
+    }();
+    static_assert(endpoint.position[192] == 2 && endpoint.derivative[192] == 6);
+    B b;
+    auto &q = b.control;
+    for (auto &point : q)
+        for (double &x : point.elements)
+            x = test::sample<double>(-1.0, 1.0);
+    const auto p = P::from_bezier(b);
+    CHECK(p);
+    for (double t : {-0.5, 0.0, 0.25, 1.0, 1.5}) {
+        const auto sample = p->evaluate_with_derivative(t);
+        NEAR(p->evaluate(t), b.evaluate(t), 1e-12);
+        NEAR(sample.position, p->evaluate(t), 1e-12);
+        NEAR(sample.derivative, b.derivative().evaluate(t), 1e-12);
+        NEAR(p->derivative(t), sample.derivative, 1e-12);
+        NEAR(p->second_derivative(t), b.derivative().derivative().evaluate(t), 1e-12);
+        NEAR(catmull_rom(q[0], q[1], q[2], q[3], t, 0.25),
+             hermite(q[1], (q[2] - q[0]) * 0.375, q[2], (q[3] - q[1]) * 0.375, t), 1e-12);
+    }
+    q[2][192] = std::numeric_limits<double>::max();
+    CHECK(!P::from_bezier(b));
+    q[2][192] = std::numeric_limits<double>::quiet_NaN();
+    CHECK(!P::from_bezier(b));
 }

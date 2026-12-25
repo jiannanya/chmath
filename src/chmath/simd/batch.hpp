@@ -57,11 +57,9 @@ template <floating T>
                 return false;
     return true;
 }
+// Kernels operate on ranges from a validated batch, including worker subranges.
 template <bool Translate, floating T>
-[[nodiscard]] inline bool transform_soa(const affine3<T> &a, const_soa3<T> input,
-                                        soa3<T> output) noexcept {
-    if (!valid_batch(input, output))
-        return false;
+inline void transform_soa(const affine3<T> &a, const_soa3<T> input, soa3<T> output) noexcept {
     std::size_t i = 0;
     using P = packet<T>;
     if constexpr (P::lanes > 1) {
@@ -91,7 +89,6 @@ template <bool Translate, floating T>
         output.y[i] = r[1];
         output.z[i] = r[2];
     }
-    return true;
 }
 } // namespace detail
 [[nodiscard]] inline const char *batch_backend() noexcept {
@@ -123,12 +120,18 @@ template <floating T>
 template <floating T>
 [[nodiscard]] inline bool transform_points(const affine3<T> &a, const_soa3<T> input,
                                            soa3<T> output) noexcept {
-    return detail::transform_soa<true>(a, input, output);
+    if (!detail::valid_batch(input, output))
+        return false;
+    detail::transform_soa<true>(a, input, output);
+    return true;
 }
 template <floating T>
 [[nodiscard]] inline bool transform_vectors(const affine3<T> &a, const_soa3<T> input,
                                             soa3<T> output) noexcept {
-    return detail::transform_soa<false>(a, input, output);
+    if (!detail::valid_batch(input, output))
+        return false;
+    detail::transform_soa<false>(a, input, output);
+    return true;
 }
 
 // A unit quaternion is checked once; its matrix is shared by the entire batch.
@@ -138,16 +141,21 @@ template <floating T, class Input, class Output>
         return false;
     return transform_vectors(rotation(q), input, output);
 }
+namespace detail {
 template <floating T>
-[[nodiscard]] inline bool dot_batch(const_soa3<T> a, const_soa3<T> b,
-                                    std::span<T> output) noexcept {
+[[nodiscard]] inline bool valid_dot_soa(const_soa3<T> a, const_soa3<T> b,
+                                       std::span<T> output) noexcept {
     if (!a.valid() || !b.valid() || a.size() != b.size() || a.size() != output.size())
         return false;
     for (auto src : {a.x, a.y, a.z, b.x, b.y, b.z})
-        if (detail::unsafe_overlap(src, output))
+        if (unsafe_overlap(src, output))
             return false;
+    return true;
+}
+template <floating T>
+inline void dot_soa(const_soa3<T> a, const_soa3<T> b, std::span<T> output) noexcept {
     std::size_t i = 0;
-    using P = detail::packet<T>;
+    using P = packet<T>;
     // Keep double as a contiguous loop: compiler vectorization/unrolling is
     // faster than forcing two-lane packets in the measured Clang workload.
     if constexpr (P::lanes > 1 && std::same_as<T, float>)
@@ -159,14 +167,11 @@ template <floating T>
         }
     for (; i < a.size(); ++i)
         output[i] = a.x[i] * b.x[i] + a.y[i] * b.y[i] + a.z[i] * b.z[i];
-    return true;
 }
 template <floating T>
-[[nodiscard]] inline bool cross_batch(const_soa3<T> a, const_soa3<T> b, soa3<T> output) noexcept {
-    if (!detail::valid_batch(a, output) || !detail::valid_batch(b, output))
-        return false;
+inline void cross_soa(const_soa3<T> a, const_soa3<T> b, soa3<T> output) noexcept {
     std::size_t i = 0;
-    using P = detail::packet<T>;
+    using P = packet<T>;
     if constexpr (P::lanes > 1)
         for (; a.size() - i >= P::lanes; i += P::lanes) {
             const auto ax = P::load(a.x.data() + i), ay = P::load(a.y.data() + i),
@@ -183,15 +188,11 @@ template <floating T>
         output.y[i] = r[1];
         output.z[i] = r[2];
     }
-    return true;
 }
-// Like normalize(vec): zero/nonfinite vectors produce zero. No approximate rsqrt.
 template <floating T>
-[[nodiscard]] inline bool normalize_vectors(const_soa3<T> input, soa3<T> output) noexcept {
-    if (!detail::valid_batch(input, output))
-        return false;
+inline void normalize_soa(const_soa3<T> input, soa3<T> output) noexcept {
     std::size_t i = 0;
-    using P = detail::packet<T>;
+    using P = packet<T>;
     if constexpr (P::lanes > 1 && P::vector_sqrt)
         for (; input.size() - i >= P::lanes; i += P::lanes) {
             const auto x = P::load(input.x.data() + i), y = P::load(input.y.data() + i),
@@ -217,6 +218,28 @@ template <floating T>
         output.y[i] = r[1];
         output.z[i] = r[2];
     }
+}
+} // namespace detail
+template <floating T>
+[[nodiscard]] inline bool dot_batch(const_soa3<T> a, const_soa3<T> b, std::span<T> output) noexcept {
+    if (!detail::valid_dot_soa(a, b, output))
+        return false;
+    detail::dot_soa(a, b, output);
+    return true;
+}
+template <floating T>
+[[nodiscard]] inline bool cross_batch(const_soa3<T> a, const_soa3<T> b, soa3<T> output) noexcept {
+    if (!detail::valid_batch(a, output) || !detail::valid_batch(b, output))
+        return false;
+    detail::cross_soa(a, b, output);
+    return true;
+}
+// Like normalize(vec), zero and nonfinite vectors produce zero.
+template <floating T>
+[[nodiscard]] inline bool normalize_vectors(const_soa3<T> input, soa3<T> output) noexcept {
+    if (!detail::valid_batch(input, output))
+        return false;
+    detail::normalize_soa(input, output);
     return true;
 }
 template <floating T>
@@ -272,7 +295,7 @@ template <floating T>
                                  input.z.subspan(begin, length)};
         const soa3<T> result{output.x.subspan(begin, length), output.y.subspan(begin, length),
                              output.z.subspan(begin, length)};
-        (void)detail::transform_soa<true>(a, part, result);
+        detail::transform_soa<true>(a, part, result);
     });
     return true;
 }
@@ -287,7 +310,7 @@ template <floating T>
                                  input.z.subspan(begin, length)};
         const soa3<T> result{output.x.subspan(begin, length), output.y.subspan(begin, length),
                              output.z.subspan(begin, length)};
-        (void)detail::transform_soa<false>(a, part, result);
+        detail::transform_soa<false>(a, part, result);
     });
     return true;
 }
@@ -301,17 +324,14 @@ template <floating T, class Input, class Output>
 template <floating T>
 [[nodiscard]] inline bool dot_batch(const_soa3<T> a, const_soa3<T> b, std::span<T> output,
                                     unsigned workers) {
-    if (!a.valid() || !b.valid() || a.size() != b.size() || a.size() != output.size())
+    if (!detail::valid_dot_soa(a, b, output))
         return false;
-    for (auto src : {a.x, a.y, a.z, b.x, b.y, b.z})
-        if (detail::unsafe_overlap(src, output))
-            return false;
     parallel_for(output.size(), workers, sizeof(T), [&](std::size_t begin, std::size_t end) {
         const std::size_t length = end - begin;
         const const_soa3<T> pa{a.x.subspan(begin, length), a.y.subspan(begin, length),
                                a.z.subspan(begin, length)},
             pb{b.x.subspan(begin, length), b.y.subspan(begin, length), b.z.subspan(begin, length)};
-        (void)dot_batch(pa, pb, output.subspan(begin, length));
+        detail::dot_soa(pa, pb, output.subspan(begin, length));
     });
     return true;
 }
@@ -327,7 +347,7 @@ template <floating T>
             pb{b.x.subspan(begin, length), b.y.subspan(begin, length), b.z.subspan(begin, length)};
         const soa3<T> part{output.x.subspan(begin, length), output.y.subspan(begin, length),
                            output.z.subspan(begin, length)};
-        (void)cross_batch(pa, pb, part);
+        detail::cross_soa(pa, pb, part);
     });
     return true;
 }
@@ -342,7 +362,7 @@ template <floating T>
                                  input.z.subspan(begin, length)};
         const soa3<T> result{output.x.subspan(begin, length), output.y.subspan(begin, length),
                              output.z.subspan(begin, length)};
-        (void)normalize_vectors(part, result);
+        detail::normalize_soa(part, result);
     });
     return true;
 }

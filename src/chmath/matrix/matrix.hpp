@@ -1,10 +1,10 @@
 #pragma once
 
+#include <bit>
 #include <chmath/simd/detail/matrix_kernel.hpp>
 #include <chmath/vector/vector.hpp>
-#if defined(__x86_64__) || defined(_M_X64)
+#include <cstdint>
 #include <utility>
-#endif
 
 namespace chm {
 
@@ -33,6 +33,12 @@ struct mat {
     }
     [[nodiscard]] static constexpr mat from_rows(const std::array<vec<T, C>, R> &values) noexcept {
         mat r;
+        if constexpr (detail::blocked_transpose<T, R, C>) {
+            if (!std::is_constant_evaluated()) {
+                detail::transpose_to<R, C>(r.data(), [&](std::size_t i) { return values[i].data(); });
+                return r;
+            }
+        }
         for (std::size_t i = 0; i < R; ++i)
             for (std::size_t j = 0; j < C; ++j)
                 r(i, j) = values[i][j];
@@ -138,7 +144,28 @@ template <scalar T, std::size_t R, std::size_t C>
         // same summation order per row while exposing vectorizable row updates.
         for (std::size_t i = 0; i < R; ++i)
             r[i] = a(i, 0) * b[0];
-        for (std::size_t j = 1; j < C; ++j)
+        std::size_t j = 1;
+#if defined(__x86_64__) || defined(_M_X64)
+        // The per-column loop is faster at these short row counts and can
+        // stream very tall matrices without keeping four columns in flight.
+        if constexpr (std::same_as<T, double> && R >= 32 && R < 512 && C >= 24 &&
+                      R != 34 && R != 36 && R != 40) {
+            // Reuse each result lane across four column updates. Applying
+            // them in column order preserves the rounding of the accumulator.
+            for (; C - j >= 4; j += 4) {
+                const T b0 = b[j], b1 = b[j + 1], b2 = b[j + 2], b3 = b[j + 3];
+                for (std::size_t i = 0; i < R; ++i) {
+                    T sum = r[i];
+                    sum += a(i, j) * b0;
+                    sum += a(i, j + 1) * b1;
+                    sum += a(i, j + 2) * b2;
+                    sum += a(i, j + 3) * b3;
+                    r[i] = sum;
+                }
+            }
+        }
+#endif
+        for (; j < C; ++j)
             for (std::size_t i = 0; i < R; ++i)
                 r[i] += a(i, j) * b[j];
     }
@@ -155,6 +182,17 @@ template <scalar T, std::size_t R, std::size_t K, std::size_t C>
             return r;
         }
     }
+#if defined(__aarch64__) || defined(_M_ARM64)
+    constexpr bool use_tiles = std::same_as<T, float>;
+    constexpr std::size_t tile_rows = R % 32 == 0 && C % 2 == 0 ? 32 : 16;
+    constexpr std::size_t tile_columns = tile_rows == 32 ? 2 : 4;
+#elif defined(__x86_64__) || defined(_M_X64)
+    constexpr bool use_tiles = std::same_as<T, double>;
+    constexpr std::size_t tile_rows = 8, tile_columns = 2;
+#else
+    constexpr bool use_tiles = false;
+    constexpr std::size_t tile_rows = 1, tile_columns = 1;
+#endif
     // Small products keep the whole dot product in one local accumulator and
     // assign once. Seeding it with the first product (instead of zero) lets the
     // remaining terms contract into a single fused chain, which is both faster
@@ -167,6 +205,23 @@ template <scalar T, std::size_t R, std::size_t K, std::size_t C>
                 for (std::size_t k = 1; k < K; ++k)
                     sum += a(i, k) * b(k, j);
                 r(i, j) = sum;
+            }
+    } else if constexpr (use_tiles && R >= 32 && K >= 32 && R % tile_rows == 0 &&
+                         C % tile_columns == 0) {
+        // Reuse each source row tile across several output columns. Individual sums
+        // still start at zero and consume the inner dimension in its original order.
+        for (std::size_t j = 0; j < C; j += tile_columns)
+            for (std::size_t base = 0; base < R; base += tile_rows) {
+                T sums[tile_columns][tile_rows]{};
+                for (std::size_t k = 0; k < K; ++k)
+                    for (std::size_t col = 0; col < tile_columns; ++col) {
+                        const T coefficient = b(k, j + col);
+                        for (std::size_t i = 0; i < tile_rows; ++i)
+                            sums[col][i] += a(base + i, k) * coefficient;
+                    }
+                for (std::size_t col = 0; col < tile_columns; ++col)
+                    for (std::size_t i = 0; i < tile_rows; ++i)
+                        r(base + i, j + col) = sums[col][i];
             }
 #if defined(__aarch64__) || defined(_M_ARM64)
     } else if constexpr (std::same_as<T, double> && R >= 64 && K >= 64) {
@@ -195,6 +250,12 @@ template <scalar T, std::size_t R, std::size_t K, std::size_t C>
 template <scalar T, std::size_t R, std::size_t C>
 [[nodiscard]] constexpr mat<T, C, R> transpose(const mat<T, R, C> &a) noexcept {
     mat<T, C, R> r;
+    if constexpr (detail::blocked_transpose<T, C, R>) {
+        if (!std::is_constant_evaluated()) {
+            detail::transpose_to<C, R>(r.data(), [&](std::size_t j) { return a.data() + j * R; });
+            return r;
+        }
+    }
     for (std::size_t j = 0; j < C; ++j)
         for (std::size_t i = 0; i < R; ++i)
             r(j, i) = a(i, j);
@@ -217,25 +278,7 @@ template <scalar T, std::size_t N> [[nodiscard]] constexpr T trace(const mat<T, 
 }
 template <floating T, std::size_t R, std::size_t C>
 [[nodiscard]] constexpr bool is_finite(const mat<T, R, C> &a) noexcept {
-    std::size_t i = 0;
-    if constexpr (R * C >= 32) {
-        if (!std::is_constant_evaluated()) {
-            // Reduce independent lanes within one block, then exit on the
-            // first bad block. Small matrices and the tail use scalar checks.
-            constexpr std::size_t block = 16;
-            for (; R * C - i >= block; i += block) {
-                unsigned finite = 1;
-                for (std::size_t j = 0; j < block; ++j)
-                    finite &= static_cast<unsigned>(std::isfinite(a.elements[i + j]));
-                if (!finite)
-                    return false;
-            }
-        }
-    }
-    for (; i < R * C; ++i)
-        if (!is_finite(a.elements[i]))
-            return false;
-    return true;
+    return detail::finite_components(a.elements);
 }
 template <floating T, std::size_t R, std::size_t C>
 [[nodiscard]] constexpr bool almost_equal(const mat<T, R, C> &a, const mat<T, R, C> &b,
@@ -274,6 +317,151 @@ template <floating T, std::size_t N>
         return std::copysign(T(0), mantissa);
     return std::ldexp(mantissa, static_cast<int>(exponent));
 }
+template <floating T, std::size_t N>
+[[nodiscard]] constexpr T diagonal_product(const mat<T, N, N> &factors, int parity) noexcept {
+    T r = static_cast<T>(parity);
+    for (std::size_t i = 0; i < N; ++i) {
+        r *= factors(i, i);
+        if (!is_finite(r) || std::abs(r) < std::numeric_limits<T>::min())
+            return scaled_diagonal_product(factors, parity);
+    }
+    return r;
+}
+
+// Cache only the reciprocals. Read the original diagonal when dividing
+// in constant evaluation or when a reciprocal is not representable.
+template <floating T, std::size_t N> struct lu_diagonal {
+    const mat<T, N, N> &matrix;
+    std::array<T, N> reciprocal{};
+    // For large factors use zero to request division. A finite nonzero
+    // pivot cannot have an exact zero reciprocal. Keep flags for small N.
+    std::array<bool, N < 32 ? N : 0> use_reciprocal{};
+
+    constexpr explicit lu_diagonal(const mat<T, N, N> &factors) noexcept : matrix(factors) {
+        for (std::size_t i = 0; i < N; ++i) {
+            if (!std::is_constant_evaluated()) {
+                reciprocal[i] = T(1) / matrix(i, i);
+                if constexpr (N < 32)
+                    use_reciprocal[i] = is_finite(reciprocal[i]);
+                else if (!is_finite(reciprocal[i]))
+                    reciprocal[i] = T(0);
+            }
+        }
+    }
+    [[nodiscard]] constexpr T divide(T v, std::size_t i) const noexcept {
+        if constexpr (N >= 32)
+            return reciprocal[i] != T(0) ? v * reciprocal[i] : v / matrix(i, i);
+        else
+            return use_reciprocal[i] ? v * reciprocal[i] : v / matrix(i, i);
+    }
+
+    // Row order is also the fallback when a column update overflowed before
+    // a later cancellation. Fetch the original RHS again in that case.
+    template <class Rhs>
+    constexpr void solve_row_order(const mat<T, N, N> &factors, T *x, Rhs rhs) const noexcept {
+        for (std::size_t i = 0; i < N; ++i) {
+            T value = rhs(i);
+            for (std::size_t j = 0; j < i; ++j)
+                value -= factors(i, j) * x[j];
+            x[i] = value;
+        }
+        for (std::size_t i = N; i-- > 0;) {
+            T value = x[i];
+            for (std::size_t j = i + 1; j < N; ++j)
+                value -= factors(i, j) * x[j];
+            x[i] = divide(value, i);
+        }
+    }
+};
+
+// A null right-hand side denotes the identity. Inverse and solve can share
+// substitution without constructing or copying a second square matrix.
+template <floating T, std::size_t N, std::size_t M>
+constexpr void solve_columns(const mat<T, N, N> &factors,
+                             const std::array<std::size_t, N> &permutation,
+                             mat<T, N, M> &x, const mat<T, N, M> *rhs = nullptr) noexcept {
+    const lu_diagonal<T, N> diagonal{factors};
+    const auto b = [&](std::size_t i, std::size_t col) {
+        return rhs ? (*rhs)(permutation[i], col) : T(permutation[i] == col);
+    };
+
+    // Process up to four columns together to reuse the triangular entries.
+    // A fixed-width tail keeps the inner loops free of bounds checks.
+    auto group = [&]<std::size_t width>(std::size_t col) constexpr noexcept {
+        T *block = x.data() + col * N;
+        if (!std::is_constant_evaluated()) {
+            for (std::size_t k = 0; k < width; ++k)
+                for (std::size_t i = 0; i < N; ++i)
+                    block[k * N + i] = b(i, col + k);
+
+            std::size_t first = 0;
+            if constexpr (N >= 32) {
+                bool leading_zeros = false;
+                for (std::size_t k = 0; k < width; ++k)
+                    leading_zeros |= block[k * N] == T(0);
+                if (!rhs) {
+                    // Find the first nonzero in the permuted identity block.
+                    while (first < N &&
+                           (permutation[first] < col || permutation[first] >= col + width))
+                        ++first;
+                } else if (leading_zeros) {
+                    // Skip leading zeros per column to preserve signed zeros.
+                    for (std::size_t k = 0; k < width; ++k) {
+                        T *xi = block + k * N;
+                        std::size_t start = 0;
+                        while (start < N && xi[start] == T(0))
+                            ++start;
+                        for (std::size_t j = start; j < N; ++j) {
+                            const T value = xi[j];
+                            for (std::size_t i = j + 1; i < N; ++i)
+                                xi[i] -= factors(i, j) * value;
+                        }
+                    }
+                    first = N;
+                }
+            }
+            for (std::size_t j = first; j < N; ++j) {
+                std::array<T, width> values;
+                for (std::size_t k = 0; k < width; ++k)
+                    values[k] = block[k * N + j];
+                for (std::size_t i = j + 1; i < N; ++i)
+                    for (std::size_t k = 0; k < width; ++k)
+                        block[k * N + i] -= factors(i, j) * values[k];
+            }
+            for (std::size_t j = N; j-- > 0;) {
+                std::array<T, width> values;
+                for (std::size_t k = 0; k < width; ++k) {
+                    T &v = block[k * N + j];
+                    v = diagonal.divide(v, j);
+                    values[k] = v;
+                }
+                for (std::size_t i = 0; i < j; ++i)
+                    for (std::size_t k = 0; k < width; ++k)
+                        block[k * N + i] -= factors(i, j) * values[k];
+            }
+            unsigned finite = 1;
+            for (std::size_t i = 0; i < width * N; ++i)
+                finite &= static_cast<unsigned>(std::isfinite(block[i]));
+            if (finite)
+                return;
+        }
+        // A failed neighbor must not change a finite column's rounding.
+        for (std::size_t k = 0; k < width; ++k) {
+            T *xi = block + k * N;
+            if constexpr (width > 1) {
+                if (!std::is_constant_evaluated() &&
+                    std::all_of(xi, xi + N, [](T v) { return is_finite(v); }))
+                    continue;
+            }
+            diagonal.solve_row_order(factors, xi, [&](std::size_t i) { return b(i, col + k); });
+        }
+    };
+    constexpr std::size_t width = 4;
+    for (std::size_t col = 0; col < M - M % width; col += width)
+        group.template operator()<width>(col);
+    if constexpr (M % width != 0)
+        group.template operator()<M % width>(M - M % width);
+}
 } // namespace detail
 template <floating T, std::size_t N> struct lu_factorization {
     mat<T, N, N> factors{};
@@ -289,10 +477,16 @@ template <floating T, std::size_t N> struct lu_factorization {
                 for (std::size_t i = 0; i < N; ++i)
                     x[i] = b[permutation[i]];
 #if defined(__x86_64__) || defined(_M_X64)
-                if constexpr (N == 32 && std::same_as<T, double>) {
-                    // Fixed column bounds avoid repeated SIMD loop setup and
-                    // scalar tails for this measured x86-64 hot path. Comma
-                    // folds preserve the substitution order for every entry.
+                constexpr bool fixed_columns = (N == 16 || N == 32) &&
+                                               (std::same_as<T, float> || std::same_as<T, double>);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+                constexpr bool fixed_columns = N == 16 && std::same_as<T, float>;
+#else
+                constexpr bool fixed_columns = false;
+#endif
+                if constexpr (fixed_columns) {
+                    // Fixed column bounds avoid repeated SIMD loop setup.
+                    // Comma folds preserve the substitution order for each entry.
                     [&]<std::size_t... J>(std::index_sequence<J...>) noexcept {
                         ([&]() noexcept {
                             const T value = x[J];
@@ -310,21 +504,18 @@ template <floating T, std::size_t N> struct lu_factorization {
                         }(), ...);
                     }(std::make_index_sequence<N>{});
                 } else {
-#endif
-                for (std::size_t j = 0; j < N; ++j) {
-                    const T value = x[j];
-                    for (std::size_t i = j + 1; i < N; ++i)
-                        x[i] -= factors(i, j) * value;
+                    for (std::size_t j = 0; j < N; ++j) {
+                        const T value = x[j];
+                        for (std::size_t i = j + 1; i < N; ++i)
+                            x[i] -= factors(i, j) * value;
+                    }
+                    for (std::size_t j = N; j-- > 0;) {
+                        x[j] /= factors(j, j);
+                        const T value = x[j];
+                        for (std::size_t i = 0; i < j; ++i)
+                            x[i] -= factors(i, j) * value;
+                    }
                 }
-                for (std::size_t j = N; j-- > 0;) {
-                    x[j] /= factors(j, j);
-                    const T value = x[j];
-                    for (std::size_t i = 0; i < j; ++i)
-                        x[i] -= factors(i, j) * value;
-                }
-#if defined(__x86_64__) || defined(_M_X64)
-                }
-#endif
                 if (is_finite(x))
                     return x;
                 // A different substitution order can overflow before a later
@@ -348,48 +539,14 @@ template <floating T, std::size_t N> struct lu_factorization {
     template <std::size_t M>
     [[nodiscard]] constexpr mat<T, N, M> solve(const mat<T, N, M> &b) const noexcept {
         mat<T, N, M> x;
-        // Both the constant-evaluation test and the reciprocal-validity test are
-        // invariant over the (row, column) loops below, so they are resolved once
-        // per diagonal entry instead of once per back-substitution step. The
-        // chosen branch still reproduces the original expression exactly:
-        // multiplication by the reciprocal at run time, division whenever the
-        // reciprocal is not representable or the call is constant-evaluated.
-        std::array<T, N> diagonal{};
-        std::array<T, N> reciprocal{};
-        std::array<bool, N> use_reciprocal{};
-        for (std::size_t i = 0; i < N; ++i) {
-            diagonal[i] = factors(i, i);
-            reciprocal[i] = std::is_constant_evaluated() ? T(0) : T(1) / diagonal[i];
-            use_reciprocal[i] = !std::is_constant_evaluated() && is_finite(reciprocal[i]);
+        if constexpr (N >= 16) {
+            detail::solve_columns(factors, permutation, x, &b);
+            return x;
         }
+        // For small matrices retain the direct row loops so the compiler
+        // can unroll them without materializing a separate RHS buffer.
+        const detail::lu_diagonal<T, N> cached{factors};
         for (std::size_t col = 0; col < M; ++col) {
-            if constexpr (N >= 16) {
-                if (!std::is_constant_evaluated()) {
-                    T *xi = x.elements.data() + col * N;
-                    for (std::size_t i = 0; i < N; ++i)
-                        xi[i] = b(permutation[i], col);
-                    std::size_t first = 0;
-                    if constexpr (N >= 32)
-                        while (first < N && xi[first] == T(0))
-                            ++first;
-                    for (std::size_t j = first; j < N; ++j) {
-                        const T value = xi[j];
-                        for (std::size_t i = j + 1; i < N; ++i)
-                            xi[i] -= factors(i, j) * value;
-                    }
-                    for (std::size_t j = N; j-- > 0;) {
-                        xi[j] = use_reciprocal[j] ? xi[j] * reciprocal[j] : xi[j] / diagonal[j];
-                        const T value = xi[j];
-                        for (std::size_t i = 0; i < j; ++i)
-                            xi[i] -= factors(i, j) * value;
-                    }
-                    bool finite = true;
-                    for (std::size_t i = 0; i < N; ++i)
-                        finite = finite && is_finite(xi[i]);
-                    if (finite)
-                        continue;
-                }
-            }
             for (std::size_t i = 0; i < N; ++i) {
                 T value = b(permutation[i], col);
                 for (std::size_t j = 0; j < i; ++j)
@@ -401,32 +558,87 @@ template <floating T, std::size_t N> struct lu_factorization {
                 T value = xi[i];
                 for (std::size_t j = i + 1; j < N; ++j)
                     value -= factors(i, j) * xi[j];
-                xi[i] = use_reciprocal[i] ? value * reciprocal[i] : value / diagonal[i];
+                xi[i] = cached.divide(value, i);
             }
         }
         return x;
     }
     [[nodiscard]] constexpr T determinant() const noexcept {
-        T r = static_cast<T>(parity);
-        for (std::size_t i = 0; i < N; ++i) {
-            r *= factors(i, i);
-            if (!is_finite(r) || std::abs(r) < std::numeric_limits<T>::min())
-                return detail::scaled_diagonal_product(factors, parity);
-        }
-        return r;
+        return detail::diagonal_product(factors, parity);
     }
 };
 
+namespace detail {
 template <floating T, std::size_t N>
-[[nodiscard]] constexpr std::optional<lu_factorization<T, N>>
-factor_lu(const mat<T, N, N> &a, T tolerance = epsilon<T>) noexcept {
+inline constexpr bool check_diagonal = N >= 32 && std::numeric_limits<T>::is_iec559 &&
+                                       (std::same_as<T, float> || std::same_as<T, double>) &&
+                                       (sizeof(T) == 4 || sizeof(T) == 8);
+
+// The ordinary elimination preserves positive zero for positive pivots.
+// Keep signed zeros and other unusual representations on the general path.
+template <floating T, std::size_t N>
+#if defined(__clang__) && __has_cpp_attribute(clang::noinline)
+[[clang::noinline]]
+#endif
+[[nodiscard]] inline bool positive_diagonal(const mat<T, N, N> &a) noexcept {
+    if (a(0, 1) != T(0) || a(1, 0) != T(0) || a(N - 1, N - 2) != T(0) ||
+        a(N - 2, N - 1) != T(0) || !(a(0, 0) > T(0)))
+        return false;
+    using bits = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+    for (std::size_t j = 0; j + 1 < N; ++j) {
+        // Consecutive diagonal entries have exactly N elements between them.
+        const T *gap = a.data() + j * (N + 1) + 1;
+        bits nonzero = 0;
+        for (std::size_t k = 0; k < N; ++k)
+            nonzero |= std::bit_cast<bits>(gap[k]);
+        if (nonzero)
+            return false;
+    }
+    for (std::size_t i = 0; i < N; ++i)
+        if (!(a(i, i) > T(0)) || !is_finite(a(i, i)))
+            return false;
+    return true;
+}
+
+// Match scaled pivoting even when x * (1 / x) rounds just below one.
+template <floating T, std::size_t N>
+[[nodiscard]] inline bool diagonal_pivots(const mat<T, N, N> &a, T tolerance) noexcept {
     if (!is_finite(tolerance) || tolerance < T(0))
-        return std::nullopt;
+        return false;
+    for (std::size_t i = 0; i < N; ++i) {
+        const T x = a(i, i), reciprocal = T(1) / x;
+        if ((is_finite(reciprocal) ? x * reciprocal : T(1)) <= tolerance)
+            return false;
+    }
+    return true;
+}
+
+template <bool KnownFinite = false, floating T, std::size_t N>
+[[nodiscard]] constexpr std::optional<lu_factorization<T, N>>
+factor_lu_scaled(const mat<T, N, N> &input, T tolerance, T scale) noexcept {
+    std::optional<lu_factorization<T, N>> storage;
+    if (!is_finite(tolerance) || tolerance < T(0))
+        return storage;
+    // The determinant retry normalizes directly in the factor storage.
+    if (scale != T(0)) {
+        auto &normalized = storage.emplace().factors;
+        normalized = input;
+        normalized /= scale;
+    }
+    const auto &a = storage ? storage->factors : input;
+    // For large single-precision matrices on ARM, scan wider groups of
+    // rows and search for pivots across independent lanes.
+#if defined(__aarch64__) || defined(_M_ARM64)
+    constexpr bool large_float = std::same_as<T, float> && N > 96 &&
+                                 N <= std::numeric_limits<unsigned>::max();
+#else
+    constexpr bool large_float = false;
+#endif
     std::array<T, N> scales{};
     if constexpr (N >= 16) {
         // Traverse contiguous row groups, rejecting invalid or empty rows
         // before copying the matrix. Each lane retains its column order.
-        constexpr std::size_t group = 8;
+        constexpr std::size_t group = large_float ? 32 : 8;
         for (std::size_t base = 0; base < N; base += group) {
             const std::size_t rows = std::min(group, N - base);
             unsigned finite = 1;
@@ -436,50 +648,115 @@ factor_lu(const mat<T, N, N> &a, T tolerance = epsilon<T>) noexcept {
                     finite &= static_cast<unsigned>(is_finite(value));
                     scales[base + k] = std::max(scales[base + k], detail::matrix_magnitude(value));
                 }
-            if (!finite)
-                return std::nullopt;
+            if (!finite) {
+                storage.reset();
+                return storage;
+            }
             for (std::size_t k = 0; k < rows; ++k)
-                if (scales[base + k] == T(0))
-                    return std::nullopt;
+                if (scales[base + k] == T(0)) {
+                    storage.reset();
+                    return storage;
+                }
         }
     }
-    lu_factorization<T, N> lu;
-    lu.factors = a;
-    std::array<T, N> reciprocal_scales{};
+    // Ordinary solves copy only after checking the large input. A scaled
+    // retry already has its normalized matrix in the return object.
+    if (!storage)
+        storage.emplace().factors = a;
+    auto &lu = *storage;
+    std::array<T, N < 32 ? N : 0> reciprocal_scales{};
+    bool finite_reciprocals = true;
     for (std::size_t i = 0; i < N; ++i) {
         lu.permutation[i] = i;
         if constexpr (N < 16) {
             for (std::size_t j = 0; j < N; ++j) {
-                if (!is_finite(a(i, j)))
-                    return std::nullopt;
+                if (!KnownFinite && !is_finite(a(i, j))) {
+                    storage.reset();
+                    return storage;
+                }
                 scales[i] = std::max(scales[i], detail::matrix_magnitude(a(i, j)));
             }
-            if (scales[i] == T(0))
-                return std::nullopt;
+            if (scales[i] == T(0)) {
+                storage.reset();
+                return storage;
+            }
         }
-        reciprocal_scales[i] = std::is_constant_evaluated() ? T(0) : T(1) / scales[i];
+        if constexpr (N < 32) {
+            reciprocal_scales[i] = std::is_constant_evaluated() ? T(0) : T(1) / scales[i];
+            continue;
+        }
+        // Row scales are strictly positive. Reuse the slot for the reciprocal
+        // or retain the negated divisor when the reciprocal would overflow.
+        if (!std::is_constant_evaluated()) {
+            const T reciprocal = T(1) / scales[i];
+            if (is_finite(reciprocal)) {
+                scales[i] = reciprocal;
+                continue;
+            }
+        }
+        scales[i] = -scales[i];
+        if constexpr (large_float)
+            finite_reciprocals = false;
     }
     for (std::size_t k = 0; k < N; ++k) {
         std::size_t pivot = k;
         T best = T(-1);
-        for (std::size_t i = k; i < N; ++i) {
+        std::size_t start = k;
+        if constexpr (large_float) {
+            if (finite_reciprocals && !std::is_constant_evaluated()) {
+                // Independent maxima break the per-row dependency. Resolve ties
+                // by the original row index so the first maximum still wins.
+                constexpr std::size_t lanes = 8;
+                std::array<T, lanes> scores;
+                std::array<unsigned, lanes> indices{};
+                scores.fill(T(-1));
+                for (; start + lanes <= N; start += lanes) {
+                    for (std::size_t lane = 0; lane < lanes; ++lane) {
+                        const auto i = start + lane;
+                        const T ratio = detail::matrix_magnitude(lu.factors(i, k)) * scales[i];
+                        if (ratio > scores[lane]) {
+                            scores[lane] = ratio;
+                            indices[lane] = static_cast<unsigned>(i);
+                        }
+                    }
+                }
+                for (std::size_t lane = 0; lane < lanes; ++lane) {
+                    if (scores[lane] > best ||
+                        (scores[lane] == best && indices[lane] < pivot)) {
+                        best = scores[lane];
+                        pivot = indices[lane];
+                    }
+                }
+            }
+        }
+        // Handle the remaining rows, or the full column if a scale
+        // requires division instead of multiplication by its reciprocal.
+        for (std::size_t i = start; i < N; ++i) {
             T ratio{};
-            if (std::is_constant_evaluated() || !is_finite(reciprocal_scales[i]))
-                ratio = detail::matrix_magnitude(lu.factors(i, k)) / scales[i];
+            if constexpr (N < 32) {
+                if (std::is_constant_evaluated() || !is_finite(reciprocal_scales[i]))
+                    ratio = detail::matrix_magnitude(lu.factors(i, k)) / scales[i];
+                else
+                    ratio = detail::matrix_magnitude(lu.factors(i, k)) * reciprocal_scales[i];
+            } else if (scales[i] < T(0))
+                ratio = detail::matrix_magnitude(lu.factors(i, k)) / -scales[i];
             else
-                ratio = detail::matrix_magnitude(lu.factors(i, k)) * reciprocal_scales[i];
+                ratio = detail::matrix_magnitude(lu.factors(i, k)) * scales[i];
             if (ratio > best) {
                 best = ratio;
                 pivot = i;
             }
         }
-        if (best <= tolerance)
-            return std::nullopt;
+        if (best <= tolerance) {
+            storage.reset();
+            return storage;
+        }
         if (pivot != k) {
             for (std::size_t j = 0; j < N; ++j)
                 std::swap(lu.factors(k, j), lu.factors(pivot, j));
             std::swap(scales[k], scales[pivot]);
-            std::swap(reciprocal_scales[k], reciprocal_scales[pivot]);
+            if constexpr (N < 32)
+                std::swap(reciprocal_scales[k], reciprocal_scales[pivot]);
             std::swap(lu.permutation[k], lu.permutation[pivot]);
             lu.parity = -lu.parity;
         }
@@ -503,10 +780,67 @@ factor_lu(const mat<T, N, N> &a, T tolerance = epsilon<T>) noexcept {
                     row[j * N] -= multiplier * pivot_row[j * N];
             }
         }
-        if constexpr (N >= 16) {
-            // All multipliers depend only on the pivot column. Apply them one
-            // contiguous column at a time without changing per-element order.
-            for (std::size_t j = k + 1; j < N; ++j) {
+        if constexpr (N >= 32) {
+            // Only the current panel is needed for pivot selection. Swap full
+            // rows as usual, including the multipliers from earlier pivots.
+            constexpr std::size_t width = 4;
+#if defined(__aarch64__) || defined(_M_ARM64)
+            constexpr std::size_t columns = N >= 64 && N % 2 == 0 ? 2 : 1;
+#else
+            constexpr std::size_t columns = 1;
+#endif
+            const std::size_t start_col = k - k % width;
+            const std::size_t end = std::min(start_col + width, N);
+            for (std::size_t j = k + 1; j < end; ++j) {
+                const T entry = lu.factors(k, j);
+                for (std::size_t i = k + 1; i < N; ++i)
+                    lu.factors(i, j) -= lu.factors(i, k) * entry;
+            }
+            if (k + 1 == end && end < N) {
+                // Solve the top of each trailing column, then stream the
+                // rows below it once. Apply pivots in the original order,
+                // including for a trailing panel shorter than width.
+                auto update = [&](std::size_t j, std::size_t base) {
+                    T *column = lu.factors.data() + j * N;
+                    std::array<std::array<T, width>, columns> top;
+                    for (std::size_t d = 0; d < columns; ++d) {
+                        for (std::size_t c = 0; c < width; ++c) {
+                            T value = column[base + c + d * N];
+                            for (std::size_t h = 0; h < c; ++h)
+                                value -= lu.factors(base + c, base + h) * top[d][h];
+                            top[d][c] = value;
+                            column[base + c + d * N] = value;
+                        }
+                    }
+                    for (std::size_t i = end; i < N; ++i) {
+                        for (std::size_t d = 0; d < columns; ++d) {
+                            T value = column[i + d * N];
+                            for (std::size_t h = 0; h < width; ++h)
+                                value -= lu.factors(i, base + h) * top[d][h];
+                            column[i + d * N] = value;
+                        }
+                    }
+                };
+                for (std::size_t j = end; j < N; j += columns)
+                    update(j, start_col);
+            }
+        } else if constexpr (N >= 16) {
+            // Share each pivot-column multiplier across adjacent columns
+            // without changing the update order of any individual element.
+            std::size_t j = k + 1;
+            constexpr std::size_t width = 4;
+            for (; j + width <= N; j += width) {
+                T *column = lu.factors.data() + j * N;
+                std::array<T, width> pivot_entries;
+                for (std::size_t c = 0; c < width; ++c)
+                    pivot_entries[c] = pivot_row[(j + c) * N];
+                for (std::size_t i = k + 1; i < N; ++i) {
+                    const T m = lu.factors(i, k);
+                    for (std::size_t c = 0; c < width; ++c)
+                        column[i + c * N] -= m * pivot_entries[c];
+                }
+            }
+            for (; j < N; ++j) {
                 T *column = lu.factors.data() + j * N;
                 const T pivot_entry = pivot_row[j * N];
                 for (std::size_t i = k + 1; i < N; ++i)
@@ -515,8 +849,34 @@ factor_lu(const mat<T, N, N> &a, T tolerance = epsilon<T>) noexcept {
         }
     }
     if (!is_finite(lu.factors))
-        return std::nullopt;
-    return lu;
+        storage.reset();
+    return storage;
+}
+
+template <floating T, std::size_t N>
+#if defined(__clang__) && __has_cpp_attribute(clang::noinline)
+[[clang::noinline]]
+#endif
+[[nodiscard]] inline std::optional<lu_factorization<T, N>>
+diagonal_lu(const mat<T, N, N> &a, T tolerance) noexcept {
+    std::optional<lu_factorization<T, N>> result;
+    if (diagonal_pivots(a, tolerance)) {
+        auto &lu = result.emplace();
+        lu.factors = a;
+        for (std::size_t i = 0; i < N; ++i)
+            lu.permutation[i] = i;
+    }
+    return result;
+}
+} // namespace detail
+template <floating T, std::size_t N>
+[[nodiscard]] constexpr std::optional<lu_factorization<T, N>>
+factor_lu(const mat<T, N, N> &a, T tolerance = epsilon<T>) noexcept {
+    if constexpr (detail::check_diagonal<T, N>) {
+        if (!std::is_constant_evaluated() && detail::positive_diagonal(a))
+            return detail::diagonal_lu(a, tolerance);
+    }
+    return detail::factor_lu_scaled(a, tolerance, T(0));
 }
 template <floating T, std::size_t N>
 [[nodiscard]] constexpr std::optional<vec<T, N>> solve(const mat<T, N, N> &a, const vec<T, N> &b,
@@ -531,36 +891,86 @@ template <floating T, std::size_t N>
         return std::nullopt;
     return x;
 }
+namespace detail {
+template <floating T, std::size_t N>
+#if defined(__clang__) && __has_cpp_attribute(clang::noinline)
+[[clang::noinline]]
+#endif
+[[nodiscard]] inline std::optional<mat<T, N, N>>
+diagonal_inverse(const mat<T, N, N> &a, T tolerance) noexcept {
+    std::optional<mat<T, N, N>> result;
+    if (!diagonal_pivots(a, tolerance))
+        return result;
+    auto &inv = result.emplace();
+    for (std::size_t i = 0; i < N; ++i) {
+        inv(i, i) = T(1) / a(i, i);
+        if (!is_finite(inv(i, i))) {
+            result.reset();
+            return result;
+        }
+    }
+    return result;
+}
+
+template <floating T, std::size_t N>
+[[nodiscard]] constexpr std::optional<mat<T, N, N>>
+inverse_general(const mat<T, N, N> &a, T tolerance) noexcept {
+    std::optional<mat<T, N, N>> result;
+    const auto lu = factor_lu_scaled(a, tolerance, T(0));
+    if (!lu)
+        return result;
+    if constexpr (N < 16)
+        result.emplace(lu->solve(mat<T, N, N>::identity()));
+    else
+        detail::solve_columns(lu->factors, lu->permutation, result.emplace());
+    if (!is_finite(*result))
+        result.reset();
+    return result;
+}
+} // namespace detail
 template <floating T, std::size_t N>
 [[nodiscard]] constexpr std::optional<mat<T, N, N>> inverse(const mat<T, N, N> &a,
                                                             T tolerance = epsilon<T>) noexcept {
-    const auto lu = factor_lu(a, tolerance);
-    if (!lu)
-        return std::nullopt;
-    const auto r = lu->solve(mat<T, N, N>::identity());
-    if (!is_finite(r))
-        return std::nullopt;
-    return r;
+    if constexpr (detail::check_diagonal<T, N>) {
+        if (!std::is_constant_evaluated() && detail::positive_diagonal(a))
+            return detail::diagonal_inverse(a, tolerance);
+    }
+    // On ARM Clang, keep the LU workspace out of the diagonal path.
+    // The x86 solver benefits from inlining into the caller.
+#if (defined(__aarch64__) || defined(_M_ARM64)) && defined(__clang__) && \
+    __has_cpp_attribute(clang::noinline)
+    if constexpr (detail::check_diagonal<T, N>) {
+        [[clang::noinline]] return detail::inverse_general(a, tolerance);
+    }
+#endif
+    return detail::inverse_general(a, tolerance);
 }
-
 template <floating T, std::size_t N, std::size_t M>
 [[nodiscard]] constexpr std::optional<mat<T, N, M>>
 solve(const mat<T, N, N> &a, const mat<T, N, M> &b, T tolerance = epsilon<T>) noexcept {
+    std::optional<mat<T, N, M>> result;
     if (!is_finite(b))
-        return std::nullopt;
+        return result;
     const auto lu = factor_lu(a, tolerance);
     if (!lu)
-        return std::nullopt;
-    const auto x = lu->solve(b);
-    return is_finite(x) ? std::optional{x} : std::nullopt;
+        return result;
+    if constexpr (N < 16)
+        result.emplace(lu->solve(b));
+    else
+        detail::solve_columns(lu->factors, lu->permutation, result.emplace(), &b);
+    if (!is_finite(*result))
+        result.reset();
+    return result;
 }
+namespace detail {
 template <floating T, std::size_t N>
-[[nodiscard]] constexpr T determinant(const mat<T, N, N> &a) noexcept {
+[[nodiscard]] constexpr T determinant_general(const mat<T, N, N> &a) noexcept {
     // A zero pivot means singular; no tolerance truncation of small determinants.
     if (!is_finite(a))
         return std::numeric_limits<T>::quiet_NaN();
-    const auto lu = factor_lu(a, T(0));
-    if (lu)
+    // Small LU kernels can skip their per-element checks. The larger
+    // kernels already combine validation with the row maxima scan.
+    if (const auto lu = detail::factor_lu_scaled<(N < 16)>(a, T(0), T(0)))
         return lu->determinant();
     // Retry in a bounded range when elimination itself overflowed. This also
     // preserves true singular matrices as zero instead of fabricating an inverse.
@@ -569,8 +979,17 @@ template <floating T, std::size_t N>
         scale = std::max(scale, std::abs(value));
     if (scale == T(0))
         return T(0);
-    const auto scaled = factor_lu(a / scale, T(0));
+    const auto scaled = detail::factor_lu_scaled<(N < 16)>(a, T(0), scale);
     return scaled ? detail::scaled_diagonal_product(scaled->factors, scaled->parity, scale) : T(0);
+}
+} // namespace detail
+template <floating T, std::size_t N>
+[[nodiscard]] constexpr T determinant(const mat<T, N, N> &a) noexcept {
+    if constexpr (detail::check_diagonal<T, N>) {
+        if (!std::is_constant_evaluated() && detail::positive_diagonal(a))
+            return detail::diagonal_product(a, 1);
+    }
+    return detail::determinant_general(a);
 }
 
 template <class T> using mat2 = mat<T, 2, 2>;

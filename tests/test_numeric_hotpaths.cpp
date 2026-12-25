@@ -57,10 +57,12 @@ template <floating T, std::size_t N> void lu_residuals() {
 CH_TEST(numeric_hotpath_least_squares_float_tall) {
     numeric_hotpaths::fitting<float, 8, 3>();
     numeric_hotpaths::fitting<float, 32, 4>();
+    numeric_hotpaths::fitting<float, 37, 17>();
 }
 CH_TEST(numeric_hotpath_least_squares_double_tall) {
     numeric_hotpaths::fitting<double, 32, 4>();
     numeric_hotpaths::fitting<double, 64, 8>();
+    numeric_hotpaths::fitting<double, 32, 18>();
 }
 CH_TEST(numeric_hotpath_least_squares_square_and_singleton) {
     numeric_hotpaths::fitting<double, 1, 1>();
@@ -101,10 +103,12 @@ CH_TEST(numeric_hotpath_least_squares_scaling_and_failures) {
 CH_TEST(numeric_hotpath_lu_large_float) {
     numeric_hotpaths::lu_residuals<float, 5>();
     numeric_hotpaths::lu_residuals<float, 16>();
+    numeric_hotpaths::lu_residuals<float, 66>();
 }
 CH_TEST(numeric_hotpath_lu_large_double) {
     numeric_hotpaths::lu_residuals<double, 8>();
     numeric_hotpaths::lu_residuals<double, 32>();
+    numeric_hotpaths::lu_residuals<double, 35>();
 }
 CH_TEST(numeric_hotpath_lu_large_tiny_and_constexpr) {
     constexpr auto lu = factor_lu(mat<double, 16, 16>::identity());
@@ -144,6 +148,14 @@ template <floating T, std::size_t N> void cholesky_residuals() {
     a = mat<T, N, N>::identity();
     a(1, 0) = T(0.25);
     CHECK(!cholesky(a));
+    // Exact rows and one nearly symmetric row. Symmetry is tested after
+    // normalization, and the factor must use the original lower triangle.
+    a = mat<T, N, N>{T(4)};
+    a(0, N - 1) = T(4) * epsilon<T>;
+    const auto within = cholesky(a, epsilon<T>);
+    CHECK((within && *within == mat<T, N, N>{T(2)}));
+    a(0, N - 1) *= T(2);
+    CHECK(!cholesky(a, epsilon<T>));
     a = mat<T, N, N>::identity();
     a(N - 1, N - 1) = epsilon<T> / T(2);
     CHECK(!cholesky(a));
@@ -199,4 +211,87 @@ CH_TEST(numeric_hotpath_reflector_scaled_float) {
 CH_TEST(numeric_hotpath_reflector_scaled_double) {
     numeric_hotpaths::scaled_reflectors<double>();
     numeric_hotpaths::scaled_reflectors<long double>();
+}
+
+CH_TEST(numeric_hotpath_tall_qr_reflector_tails) {
+    const auto check = []<class T, std::size_t R>() {
+        constexpr std::size_t C = 7;
+        const T tol = std::same_as<T, float> ? T(1e-4) : T(1e-12);
+        mat<T, R, C> a;
+        for (T &v : a.elements)
+            v = test::sample<T>(T(-1), T(1));
+        for (int pass = 0; pass < 2; ++pass) {
+            if (pass) {
+                a.set_column(0, {});
+                a.set_column(C - 1, a.column(1));
+            }
+            const auto qr = factor_qr(a);
+            CHECK(qr);
+            NEAR(qr->q * qr->r, a, tol);
+            for (std::size_t j = 0; j < C; ++j)
+                for (std::size_t i = j + 1; i < R; ++i)
+                    CHECK(qr->r(i, j) == T(0));
+            // Check orthogonality without constructing a second full square matrix.
+            for (std::size_t i : {std::size_t(0), C - 1, R / 2, R - 1})
+                for (std::size_t j = 0; j < R; ++j)
+                    NEAR(dot(qr->q.column(i), qr->q.column(j)), T(i == j), tol);
+        }
+        a(R - 1, C - 1) = std::numeric_limits<T>::infinity();
+        CHECK(!factor_qr(a));
+    };
+    check.template operator()<double, 128>();
+    check.template operator()<float, 257>();
+}
+
+CH_TEST(numeric_hotpath_positive_diagonal_factorizations) {
+    const auto check = []<class T, std::size_t N>() {
+        using M = mat<T, N, N>;
+        M a;
+        for (std::size_t i = 0; i < N; ++i)
+            a(i, i) = T(1 + i % 4) / T(2);
+        const auto lu = factor_lu(a);
+        const auto inv = inverse(a);
+        const auto l = cholesky(a);
+        CHECK(lu && inv && l);
+        CHECK(lu->factors == a && lu->parity == 1);
+        CHECK(lu->determinant() == determinant(a));
+        for (std::size_t j = 0; j < N; ++j) {
+            CHECK(lu->permutation[j] == j);
+            CHECK((*inv)(j, j) == T(1) / a(j, j));
+            for (std::size_t i = 0; i < N; ++i)
+                if (i != j)
+                    CHECK((*inv)(i, j) == 0 && (*l)(i, j) == 0);
+        }
+        NEAR(*l * transpose(*l), a, epsilon<T>);
+        CHECK(!factor_lu(a, T(1)) && !inverse(a, T(1)));
+        CHECK(!cholesky(a, T(0.25)));
+        CHECK(!inverse(a, std::numeric_limits<T>::quiet_NaN()));
+        CHECK(!inverse(a, T(-1)));
+        a(N - 1, N - 1) = std::numeric_limits<T>::denorm_min();
+        CHECK(factor_lu(a));
+        CHECK(!inverse(a));
+        a(N - 1, N - 1) = std::numeric_limits<T>::infinity();
+        CHECK(!factor_lu(a) && !inverse(a) && !cholesky(a));
+        CHECK(std::isnan(determinant(a)));
+    };
+    check.template operator()<float, 33>();
+    check.template operator()<double, 32>();
+}
+CH_TEST(numeric_hotpath_diagonal_check_interior_entries) {
+    using M = mat<double, 32, 32>;
+    auto a = M::identity();
+    a(21, 7) = -0.0;
+    const auto lu = factor_lu(a);
+    CHECK(lu && std::signbit(lu->factors(21, 7)));
+    a(21, 7) = 0.25;
+    const auto inv = inverse(a);
+    CHECK(inv && (*inv)(21, 7) == -0.25);
+    CHECK(!cholesky(a));
+    a(7, 21) = 0.25;
+    CHECK(determinant(a) == 0.9375);
+    const auto l = cholesky(a);
+    CHECK(l);
+    NEAR(*l * transpose(*l), a, epsilon<double>);
+    a(7, 21) = std::numeric_limits<double>::quiet_NaN();
+    CHECK(!factor_lu(a) && !inverse(a) && !cholesky(a));
 }

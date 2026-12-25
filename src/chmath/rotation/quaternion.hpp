@@ -149,6 +149,27 @@ template <floating T> [[nodiscard]] constexpr mat<T, 3, 3> to_matrix(const quat<
          vec<T, 3>{T(2) * (x * y + z * w), T(1) - T(2) * (x * x + z * z), T(2) * (y * z - x * w)},
          vec<T, 3>{T(2) * (x * z - y * w), T(2) * (y * z + x * w), T(1) - T(2) * (x * x + y * y)}});
 }
+namespace detail {
+// These comparisons use the same tolerance for the absolute and relative terms.
+// For a nonnegative squared norm, |squared - 1| <= max(squared, 1).
+// If the relative bound overflows, the finite squared norm is within tolerance.
+template <floating T>
+[[nodiscard]] constexpr bool gram_unit(T squared, T tolerance) noexcept {
+    if (squared == T(1))
+        return true;
+    return squared <= std::numeric_limits<T>::max() &&
+           std::abs(squared - T(1)) <= tolerance * std::max(squared, T(1));
+}
+template <floating T>
+[[nodiscard]] constexpr bool gram_perpendicular(T dot_product, T tolerance) noexcept {
+    const T magnitude = std::abs(dot_product);
+    // For small tolerances a dot product outside the absolute bound also
+    // exceeds its relative bound. Larger tolerances keep both comparisons.
+    return magnitude <= tolerance ||
+           (tolerance > T(0.5) && magnitude <= std::numeric_limits<T>::max() &&
+            magnitude <= tolerance * magnitude);
+}
+} // namespace detail
 template <floating T>
 [[nodiscard]] inline std::optional<quat<T>> from_matrix(const mat<T, 3, 3> &m,
                                                         T tolerance = T(4) * epsilon<T>) noexcept {
@@ -158,12 +179,12 @@ template <floating T>
     // checking the columns directly is the same test as comparing that product
     // against the identity, without materializing the product.
     const auto c0 = m.column(0), c1 = m.column(1), c2 = m.column(2);
-    if (!detail::almost_equal_value(dot(c0, c0), T(1), tolerance, tolerance) ||
-        !detail::almost_equal_value(dot(c1, c1), T(1), tolerance, tolerance) ||
-        !detail::almost_equal_value(dot(c2, c2), T(1), tolerance, tolerance) ||
-        !detail::almost_equal_value(dot(c0, c1), T(0), tolerance, tolerance) ||
-        !detail::almost_equal_value(dot(c0, c2), T(0), tolerance, tolerance) ||
-        !detail::almost_equal_value(dot(c1, c2), T(0), tolerance, tolerance) ||
+    if (!detail::gram_unit(dot(c0, c0), tolerance) ||
+        !detail::gram_unit(dot(c1, c1), tolerance) ||
+        !detail::gram_unit(dot(c2, c2), tolerance) ||
+        !detail::gram_perpendicular(dot(c0, c1), tolerance) ||
+        !detail::gram_perpendicular(dot(c0, c2), tolerance) ||
+        !detail::gram_perpendicular(dot(c1, c2), tolerance) ||
         !(dot(c0, cross(c1, c2)) > T(0)))
         return std::nullopt;
     quat<T> q;

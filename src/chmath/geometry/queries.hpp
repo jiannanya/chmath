@@ -162,6 +162,26 @@ inline bool classify_axis_aligned(const frustum<T> &f, std::span<const aabb<T>> 
     }
     return true;
 }
+// Long batches of points and spheres can share a straight-line reduction.
+// Keep early rejection on ARM double, where there are only two SIMD lanes.
+template <floating T> inline constexpr bool reduce_all_planes =
+#if CHMATH_ENABLE_SIMD && (defined(__aarch64__) || defined(_M_ARM64))
+    std::same_as<T, float>;
+#elif CHMATH_ENABLE_SIMD && (defined(__SSE2__) || defined(_M_X64))
+    true;
+#else
+    false;
+#endif
+
+template <floating T>
+[[nodiscard]] inline bool valid_center_radius(const vec<T, 3> &center, T radius) noexcept {
+    constexpr T limit = std::numeric_limits<T>::max();
+    unsigned valid = static_cast<unsigned>(radius >= T(0) && radius <= limit);
+    for (T x : center.elements)
+        valid &= static_cast<unsigned>(std::abs(x) <= limit);
+    return valid != 0;
+}
+
 template <floating T>
 [[nodiscard]] inline containment classify_with_limits(const aabb<T> &limits,
                                                       const vec<T, 3> &p) noexcept {
@@ -173,13 +193,19 @@ template <floating T>
 template <floating T>
 [[nodiscard]] inline containment classify_with_limits(const aabb<T> &limits,
                                                       const sphere<T> &s) noexcept {
-    if (!s.valid())
-        return containment::outside;
+    if constexpr (!reduce_all_planes<T>) {
+        if (!s.valid())
+            return containment::outside;
+    }
     T nearest = std::numeric_limits<T>::infinity();
     for (std::size_t j = 0; j < 3; ++j) {
         // Compare signed distances to the radius to retain rounded tangencies.
         nearest = std::min(nearest, s.center[j] - limits.lower[j]);
         nearest = std::min(nearest, limits.upper[j] - s.center[j]);
+    }
+    if constexpr (reduce_all_planes<T>) {
+        if (!valid_center_radius(s.center, s.radius))
+            return containment::outside;
     }
     if (nearest < -s.radius)
         return containment::outside;
@@ -476,26 +502,73 @@ inline bool classify_parallel_pairs(const frustum<T> &f, std::span<const aabb<T>
     }
     return true;
 }
+template <floating T, class Shape>
+[[nodiscard]] constexpr const vec<T, 3> &shape_center(const Shape &shape) noexcept {
+    if constexpr (std::same_as<Shape, sphere<T>>)
+        return shape.center;
+    else
+        return shape;
+}
+
+// A fixed number of projections allows vectorization across shapes.
+// Three projections suffice for six planes with opposing normals.
+template <std::size_t Projections, floating T, class Shape>
+[[nodiscard]] inline std::size_t classify_dense_planes(const frustum<T> &f,
+                                                       std::span<const Shape> input,
+                                                       std::span<containment> output) noexcept {
+    const auto &planes = f.planes;
+    // A multiple of a full vector avoids a separate scalar epilogue for
+    // every specialization. The caller handles the remaining shapes once.
+    constexpr std::size_t width = 16 / sizeof(T);
+    const std::size_t end = input.size() - input.size() % width;
+    for (std::size_t i = 0; i < end; ++i) {
+        const auto &shape = input[i];
+        const auto &center = shape_center<T>(shape);
+        T radius{};
+        if constexpr (std::same_as<Shape, sphere<T>>)
+            radius = shape.radius;
+        const bool valid = valid_center_radius(center, radius);
+        T nearest = std::numeric_limits<T>::infinity();
+        if constexpr (Projections == 3) {
+            // Projection onto the opposite normal is the negated dot
+            // product. Apply each plane's offset separately for tangencies.
+            for (std::size_t j = 0; j < 6; j += 2) {
+                const T v = dot(planes[j].normal, center);
+                nearest = std::min(nearest, v + planes[j].offset);
+                nearest = std::min(nearest, planes[j + 1].offset - v);
+            }
+        } else {
+            for (std::size_t j = 0; j < Projections; ++j) {
+                const auto &plane = planes[j];
+                nearest = std::min(nearest, plane.signed_distance(center));
+            }
+        }
+        output[i] = !valid || nearest < -radius
+                        ? containment::outside
+                        : (nearest < radius ? containment::intersecting : containment::inside);
+    }
+    return end;
+}
+
 // For a sphere the nearest signed distance decides both containment tests.
 // A point is the zero-radius case. Keep the current minimum as the first
 // operand so a NaN plane distance is ignored, as in the scalar comparisons.
-template <floating T, std::size_t Extent, class Shape>
-inline void classify_planes(std::span<const plane<T>, Extent> planes,
-                            std::span<const Shape> input, std::span<containment> output) noexcept {
+template <floating T, class Shape, class Plane, std::size_t Extent>
+inline void classify_planes(std::span<Plane, Extent> planes, std::span<const Shape> input,
+                            std::span<containment> output) noexcept {
+    const auto plane_at = [&](std::size_t i) -> const plane<T> & {
+        if constexpr (std::same_as<Plane, const plane<T>>)
+            return planes[i];
+        else
+            return *planes[i];
+    };
     for (std::size_t i = 0; i < input.size(); ++i) {
         const auto &shape = input[i];
-        const auto &center = [&]() -> const vec<T, 3> & {
-            if constexpr (std::same_as<Shape, sphere<T>>)
-                return shape.center;
-            else
-                return shape;
-        }();
+        const auto &center = shape_center<T>(shape);
         T radius{};
-        bool valid = is_finite(center);
-        if constexpr (std::same_as<Shape, sphere<T>>) {
+        if constexpr (std::same_as<Shape, sphere<T>>)
             radius = shape.radius;
-            valid = valid && std::isfinite(radius) && radius >= T(0);
-        }
+        const bool valid = is_finite(center) && std::isfinite(radius) && radius >= T(0);
         if (!valid) {
             output[i] = containment::outside;
             continue;
@@ -505,13 +578,13 @@ inline void classify_planes(std::span<const plane<T>, Extent> planes,
         // distances without branching once per plane on this backend.
         const std::size_t first = std::min(std::size_t(2), planes.size());
         for (std::size_t j = 0; j < first; ++j)
-            nearest = std::min(nearest, planes[j].signed_distance(center));
+            nearest = std::min(nearest, plane_at(j).signed_distance(center));
         if (nearest < -radius) {
             output[i] = containment::outside;
             continue;
         }
         for (std::size_t j = first; j < planes.size(); ++j)
-            nearest = std::min(nearest, planes[j].signed_distance(center));
+            nearest = std::min(nearest, plane_at(j).signed_distance(center));
         output[i] = nearest < -radius ? containment::outside
                                       : (nearest < radius ? containment::intersecting
                                                           : containment::inside);
@@ -622,6 +695,17 @@ inline std::size_t classify_sparse_boxes(const frustum<T> &f, std::span<const aa
     return 0;
 }
 template <floating T, class Shape>
+inline void classify_active_planes(const frustum<T> &f, std::span<const Shape> input,
+                                   std::span<containment> output) noexcept {
+    const auto mask = f.active_mask & 63U;
+    std::array<const plane<T> *, 6> planes;
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < f.planes.size(); ++i)
+        if ((mask & (1U << i)) != 0)
+            planes[count++] = &f.planes[i];
+    classify_planes<T>(std::span{planes}.first(count), input, output);
+}
+template <floating T, class Shape>
 inline void classify_range(const frustum<T> &f, std::span<const Shape> input,
                            std::span<containment> output) noexcept {
     if constexpr (std::same_as<Shape, aabb<T>>) {
@@ -669,23 +753,47 @@ inline void classify_range(const frustum<T> &f, std::span<const Shape> input,
             return;
         }
     }
-#if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(__aarch64__) || defined(_M_ARM64) || \
+    (CHMATH_ENABLE_SIMD && (defined(__SSE2__) || defined(_M_X64)))
     if constexpr ((std::same_as<T, float> || std::same_as<T, double>) &&
                   (std::same_as<Shape, vec<T, 3>> || std::same_as<Shape, sphere<T>>)) {
         if (input.size() >= 64) {
             if (classify_axis_aligned(f, input, output))
                 return;
-            if ((f.active_mask & 63U) == 63U) {
-                classify_planes(std::span{f.planes}, input, output);
+            const auto mask = f.active_mask & 63U;
+            if constexpr (reduce_all_planes<T>) {
+                if ((mask & 31U) == 31U) {
+                    const auto &p = f.planes;
+                    const bool paired = mask == 63U && p[1].normal == -p[0].normal &&
+                                        p[3].normal == -p[2].normal && p[5].normal == -p[4].normal;
+                    std::size_t end;
+                    if (paired)
+                        end = classify_dense_planes<3>(f, input, output);
+                    else if (mask == 63U)
+                        end = classify_dense_planes<6>(f, input, output);
+                    else
+                        end = classify_dense_planes<5>(f, input, output);
+                    for (std::size_t i = end; i < input.size(); ++i)
+                        output[i] = classify(f, input[i]);
+                    return;
+                }
+#if defined(__aarch64__) || defined(_M_ARM64)
+                classify_active_planes(f, input, output);
+                return;
+#endif
             } else {
-                std::array<plane<T>, 6> planes;
-                std::size_t count = 0;
-                for (std::size_t i = 0; i < f.planes.size(); ++i)
-                    if ((f.active_mask & (1U << i)) != 0)
-                        planes[count++] = f.planes[i];
-                classify_planes(std::span<const plane<T>>{planes}.first(count), input, output);
+                if ((f.active_mask & 63U) == 63U) {
+                    classify_planes<T>(std::span{f.planes}, input, output);
+                } else {
+                    std::array<plane<T>, 6> planes;
+                    std::size_t count = 0;
+                    for (std::size_t i = 0; i < f.planes.size(); ++i)
+                        if ((f.active_mask & (1U << i)) != 0)
+                            planes[count++] = f.planes[i];
+                    classify_planes<T>(std::span<const plane<T>>{planes}.first(count), input, output);
+                }
+                return;
             }
-            return;
         }
     }
 #endif

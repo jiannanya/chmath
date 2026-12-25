@@ -157,6 +157,27 @@ CH_TEST(matrix_cholesky_negative_pivot) {
     a(2, 2) = -1;
     CHECK(!cholesky(a));
 }
+CH_TEST(matrix_cholesky_large_leading_and_computed_pivots) {
+    const auto check = []<class T, std::size_t N>() {
+        auto a = mat<T, N, N>::identity();
+        for (std::size_t i : {std::size_t(0), std::size_t(1), N / 2, N - 1}) {
+            a(i, i) = T(-1);
+            CHECK(!cholesky(a, T(0)));
+            a(i, i) = T(1);
+        }
+        a(1, 0) = a(0, 1) = T(1);
+        CHECK(!cholesky(a, T(0)));
+        a(0, 0) = std::numeric_limits<T>::denorm_min();
+        CHECK(!cholesky(a, T(0)));
+        a(0, 0) = T(1);
+        a(1, 0) = a(0, 1) = T(0.5);
+        const auto l = cholesky(a, T(0));
+        CHECK(l);
+        NEAR(*l * transpose(*l), a, epsilon<T>);
+    };
+    check.template operator()<float, 16>();
+    check.template operator()<double, 32>();
+}
 CH_TEST(matrix_qr_tall_reconstruction) {
     mat<double, 7, 3> a;
     for (std::size_t i = 0; i < 7; ++i) {
@@ -242,6 +263,21 @@ CH_TEST(matrix_vector_product_reference) {
             expected += static_cast<long double>(c(i, j)) * static_cast<long double>(v5[j]);
         NEAR(r5[i], static_cast<double>(expected), 1e-13);
     }
+    mat<double, 48, 28> large;
+    for (std::size_t j = 0; j < large.columns; ++j) {
+        large(0, j) = -0.0;
+        for (std::size_t i = 2; i < large.rows; ++i)
+            large(i, j) = double(i + j);
+    }
+    large(1, 0) = 0x1p54;
+    large(1, 1) = 1;
+    large(1, 2) = -0x1p54;
+    large(1, 3) = 1;
+    const auto large_result = large * vec<double, 28>{1};
+    CHECK(large_result[0] == 0 && std::signbit(large_result[0]));
+    CHECK(large_result[1] == 1);
+    for (std::size_t i = 2; i < large.rows; ++i)
+        CHECK(large_result[i] == double(28 * i + 28 * 27 / 2));
     // Constant evaluation must not use the runtime kernel and must agree.
     constexpr mat4f constant_matrix{2.0F};
     constexpr vec4f constant_vector{1.0F, 2.0F, 3.0F, 4.0F};
@@ -275,4 +311,26 @@ CH_TEST(matrix_finite_blocks_and_tail) {
     check.template operator()<float>();
     check.template operator()<double>();
     check.template operator()<long double>();
+}
+CH_TEST(matrix_transpose_packed_rows_and_partial_blocks) {
+    constexpr auto constant = transpose(mat<float, 17, 19>{2.0f});
+    static_assert(constant(16, 16) == 2.0f && constant(18, 16) == 0.0f);
+    const auto check = []<class T, std::size_t R, std::size_t C>() {
+        std::array<vec<T, C>, R> rows;
+        for (std::size_t i = 0; i < R; ++i)
+            for (std::size_t j = 0; j < C; ++j)
+                rows[i][j] = T(i * C + j);
+        rows[0][0] = -T(0);
+        rows[R - 1][C - 1] = std::numeric_limits<T>::infinity();
+        const auto a = mat<T, R, C>::from_rows(rows);
+        const auto b = transpose(a);
+        CHECK(std::signbit(a(0, 0)) && std::signbit(b(0, 0)));
+        for (std::size_t i = 0; i < R; ++i)
+            CHECK(a.row(i) == rows[i] && b.column(i) == rows[i]);
+        CHECK(transpose(b) == a);
+    };
+    check.template operator()<float, 17, 23>();
+    check.template operator()<double, 35, 38>();
+    check.template operator()<float, 67, 65>();
+    check.template operator()<double, 129, 131>();
 }

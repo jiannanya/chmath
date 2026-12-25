@@ -79,9 +79,20 @@ template <floating T> struct obb {
     vec<T, 3> half_extent{};
     mat<T, 3, 3> axes = mat<T, 3, 3>::identity(); // Orthonormal columns.
     [[nodiscard]] constexpr bool valid(T tolerance = T(4) * epsilon<T>) const noexcept {
-        return is_finite(center) && is_finite(half_extent) && is_finite(axes) &&
-               half_extent[0] >= T(0) && half_extent[1] >= T(0) && half_extent[2] >= T(0) &&
-               almost_equal(transpose(axes) * axes, mat<T, 3, 3>::identity(), tolerance, tolerance);
+        if (!is_finite(center) || !is_finite(half_extent) || !is_finite(axes) ||
+            half_extent[0] < T(0) || half_extent[1] < T(0) || half_extent[2] < T(0) ||
+            !tolerance_valid(tolerance, tolerance))
+            return false;
+        // Check one triangle of the Gram matrix, keeping the product's accumulation order.
+        for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t j = i; j < 3; ++j) {
+                T product = axes(0, i) * axes(0, j);
+                product += axes(1, i) * axes(1, j);
+                product += axes(2, i) * axes(2, j);
+                if (!detail::almost_equal_value(product, T(i == j), tolerance, tolerance))
+                    return false;
+            }
+        return true;
     }
 };
 template <floating T>

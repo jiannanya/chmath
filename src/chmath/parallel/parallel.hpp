@@ -107,14 +107,10 @@ inline constexpr std::size_t parallel_line_bytes = 64;
 
 // Clamp a requested worker count to something usable for `count` items.
 [[nodiscard]] inline unsigned effective_workers(std::size_t count, unsigned requested) noexcept {
-    if (requested <= 1U || count < parallel_min_chunk)
+    if (requested <= 1U || count < 2 * parallel_min_chunk)
         return 1U;
-    const unsigned hardware = parallel_hardware_threads();
-    const unsigned limited = std::min(requested, hardware);
-    const std::size_t by_items = count / parallel_min_chunk;
-    const unsigned usable =
-        static_cast<unsigned>(std::min<std::size_t>(limited, std::max<std::size_t>(by_items, 1)));
-    return usable > 1U ? usable : 1U;
+    const unsigned limited = std::min(requested, parallel_hardware_threads());
+    return static_cast<unsigned>(std::min<std::size_t>(limited, count / parallel_min_chunk));
 }
 
 } // namespace detail
@@ -154,19 +150,25 @@ unsigned parallel_for(std::size_t count, unsigned workers, std::size_t item_byte
         return 1;
     }
 #if CHMATH_ENABLE_PARALLEL
-    std::vector<std::thread> pool;
-    std::vector<std::exception_ptr> failures(active);
-    pool.reserve(active - 1U);
+    // Keep each worker's exception beside its handle. Size the array before
+    // launching any threads so references to the slots stay valid.
+    struct worker_slot {
+        std::thread handle;
+        std::exception_ptr failure;
+    };
+    std::vector<worker_slot> pool(active - 1U);
+    std::exception_ptr failure;
     unsigned spawned = 1U;
     try {
         for (unsigned i = 1U; i < active; ++i) {
-            pool.emplace_back([&, i] {
-                const std::size_t begin = detail::aligned_split(count, active, item_bytes, i);
-                const std::size_t end = detail::aligned_split(count, active, item_bytes, i + 1U);
+            auto &slot = pool[i - 1U];
+            const auto begin = detail::aligned_split(count, active, item_bytes, i);
+            const auto end = detail::aligned_split(count, active, item_bytes, i + 1U);
+            slot.handle = std::thread([&body, &slot, begin, end] {
                 try {
                     body(begin, end);
                 } catch (...) {
-                    failures[i] = std::current_exception();
+                    slot.failure = std::current_exception();
                 }
             });
             ++spawned;
@@ -179,22 +181,24 @@ unsigned parallel_for(std::size_t count, unsigned workers, std::size_t item_byte
         body(detail::aligned_split(count, active, item_bytes, 0U),
              detail::aligned_split(count, active, item_bytes, 1U));
     } catch (...) {
-        failures[0] = std::current_exception();
+        failure = std::current_exception();
     }
     if (spawned < active) {
         try {
             body(detail::aligned_split(count, active, item_bytes, spawned),
                  detail::aligned_split(count, active, item_bytes, active));
         } catch (...) {
-            if (!failures[0])
-                failures[0] = std::current_exception();
+            if (!failure)
+                failure = std::current_exception();
         }
     }
-    for (std::thread &worker : pool)
-        worker.join();
-    for (const std::exception_ptr &failure : failures)
-        if (failure)
-            std::rethrow_exception(failure);
+    for (unsigned i = 0; i < spawned - 1U; ++i) {
+        pool[i].handle.join();
+        if (!failure)
+            failure = pool[i].failure;
+    }
+    if (failure)
+        std::rethrow_exception(failure);
     return spawned;
 #else
     (void)item_bytes;

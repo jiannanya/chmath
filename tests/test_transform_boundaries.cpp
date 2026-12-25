@@ -73,6 +73,21 @@ CH_TEST(rotation_matrix_shear_rejected) {
     m(0, 1) = 0.2;
     CHECK(!from_matrix(m));
 }
+CH_TEST(rotation_matrix_wide_gram_tolerances) {
+    auto m = mat3d::identity();
+    m(0, 0) = 1.25;
+    CHECK(!from_matrix(m, 0.35));
+    CHECK(from_matrix(m, 0.4));
+    m(0, 0) = 4;
+    m(0, 1) = 1;
+    CHECK(!from_matrix(m, 0.75));
+    CHECK(from_matrix(m, 1.0));
+    const double huge = std::numeric_limits<double>::max();
+    m(0, 0) = std::sqrt(huge) / 2;
+    CHECK(from_matrix(m, 8.0));
+    m(0, 0) = huge;
+    CHECK(!from_matrix(m, huge));
+}
 CH_TEST(rotation_euler_axis_order) {
     const vec3d angles{0.2, 0.4, 0.7};
     const auto qx = from_axis_angle(vec3d{1, 0, 0}, angles[0]),

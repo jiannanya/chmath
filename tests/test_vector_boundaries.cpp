@@ -118,3 +118,57 @@ CH_TEST(vector_explicit_narrowing_representable) {
     CHECK(vec3d(f) == d);
     CHECK(vec3i(d) == vec3i{1, -2, 3});
 }
+CH_TEST(vector_long_scaled_norm_and_angle) {
+    const auto check = []<class T>() {
+        using V = vec<T, 97>;
+        using limits = std::numeric_limits<T>;
+        V x, y;
+        x[0] = limits::max();
+        y[96] = limits::denorm_min();
+        CHECK(length(x) == x[0] && length(y) == y[96]);
+        CHECK(distance(x, V{}) == x[0] && distance(y, V{}) == y[96]);
+        CHECK(normalize(x)[0] == T(1) && normalize(y)[96] == T(1));
+        const auto perpendicular = angle_between(x, y);
+        CHECK(perpendicular);
+        NEAR(*perpendicular, pi<T> / T(2), epsilon<T>);
+        CHECK(!angle_between(x, V{}));
+        x[0] = T(1);
+        y[0] = T(1);
+        y[96] = T(16) * limits::min();
+        CHECK(angle_between(x, y) == y[96]);
+        CHECK(angle_between(x, x) == T(0));
+        const auto opposite = angle_between(x, -x);
+        CHECK(opposite);
+        NEAR(*opposite, pi<T>, epsilon<T>);
+        CHECK(!try_normalize(V{}) && normalize(V{}) == V{});
+        x[1] = limits::infinity();
+        x[96] = limits::quiet_NaN();
+        CHECK(std::isnan(length(x)) && !try_normalize(x) && !angle_between(y, x));
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
+}
+CH_TEST(vector_long_projection_and_critical_refraction) {
+    using V = vec<double, 129>;
+    constexpr V unit{1.0};
+    static_assert(is_finite(unit) && distance_squared(unit, V{}) == 129.0);
+    V n, incident;
+    n[0] = 1.0;
+    incident[0] = -std::sqrt(0.75);
+    incident[128] = 0.5;
+    CHECK(distance_squared(incident, V{}) == dot(incident, incident));
+    const auto projection = project(incident, n * boundary::maximum);
+    CHECK(projection && (*projection)[0] == incident[0] && (*projection)[128] == 0.0);
+    CHECK(!project(incident, V{}));
+    CHECK(reflect(reflect(incident, n), n) == incident);
+    const auto tangent = refract(incident, n, 2.0);
+    CHECK(tangent && (*tangent)[0] == 0.0 && (*tangent)[128] == 1.0);
+    CHECK(!refract(incident, n, std::nextafter(2.0, 3.0)));
+    CHECK(clamp(incident, V{}, V{0.25})[128] == 0.25);
+    for (auto &v : incident.elements) {
+        const auto saved = v;
+        v = boundary::nan;
+        CHECK(!is_finite(incident) && !project(incident, n) && !refract(incident, n, 1.0));
+        v = saved;
+    }
+}

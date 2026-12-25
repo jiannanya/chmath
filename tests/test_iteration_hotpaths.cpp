@@ -3,9 +3,9 @@
 
 using namespace chm;
 namespace iteration_hotpaths {
-template <floating T, std::size_t N, std::size_t M> void solves() {
+template <floating T, std::size_t N, std::size_t M> void solves(int trials = 12) {
     const T tolerance = std::same_as<T, float> ? T(4e-4) : T(4e-12);
-    for (int trial = 0; trial < 12; ++trial) {
+    for (int trial = 0; trial < trials; ++trial) {
         mat<T, N, N> a;
         mat<T, N, M> expected;
         for (T &v : a.elements)
@@ -85,11 +85,24 @@ template <floating T, std::size_t Degree> void curves() {
 } // namespace iteration_hotpaths
 CH_TEST(iteration_lu_column_solves_float) {
     iteration_hotpaths::solves<float, 16, 1>();
+    iteration_hotpaths::solves<float, 16, 4>();
     iteration_hotpaths::solves<float, 17, 3>();
     iteration_hotpaths::solves<float, 32, 7>();
+    // Partial row group and RHS tail on the large single-precision path.
+    iteration_hotpaths::solves<float, 129, 5>(2);
+    // The earlier of two equally scaled pivots lies in a later SIMD lane.
+    auto tied = mat<float, 129, 129>::identity();
+    tied(0, 0) = 0;
+    tied(0, 7) = tied(7, 0) = tied(8, 0) = 1;
+    for (float last : {1.0F, std::numeric_limits<float>::denorm_min() * 8}) {
+        tied(128, 128) = last;
+        const auto lu = factor_lu(tied);
+        CHECK(lu && lu->permutation[0] == 7);
+    }
 }
 CH_TEST(iteration_lu_column_solves_double) {
     iteration_hotpaths::solves<double, 16, 3>();
+    iteration_hotpaths::solves<double, 32, 8>();
     iteration_hotpaths::solves<double, 32, 17>();
     iteration_hotpaths::solves<long double, 17, 3>();
 }
@@ -112,11 +125,27 @@ CH_TEST(iteration_lu_overflow_order_fallback) {
         const auto result = lu.solve(rhs);
         for (std::size_t j = 0; j < 3; ++j)
             CHECK(result.column(j) == expected);
+
+        // Only the overflowing columns may retry in row order. The tiny
+        // third coefficient contributes last in row order and first otherwise.
+        vec<double, N> neighbor{};
+        neighbor[0] = neighbor[1] = 1;
+        neighbor[2] = -1;
+        neighbor[3] = 1e-308;
+        const auto finite = lu.solve(neighbor);
+        CHECK(finite[0] == 0);
+        mat<double, N, 8> mixed;
+        for (std::size_t j = 0; j < 8; ++j)
+            mixed.set_column(j, j == 1 || j == 7 ? b : neighbor);
+        const auto solved = lu.solve(mixed);
+        for (std::size_t j = 0; j < 8; ++j)
+            CHECK(solved.column(j) == (j == 1 || j == 7 ? expected : finite));
     };
     check.template operator()<16>();
     check.template operator()<32>();
     constexpr auto identity = factor_lu(mat<double, 17, 17>::identity());
     static_assert(identity->solve(mat<double, 17, 17>::identity()) == mat<double, 17, 17>::identity());
+    static_assert(identity->solve(mat<double, 17, 4>{}) == mat<double, 17, 4>{});
     constexpr auto identity32 = factor_lu(mat<double, 32, 32>::identity());
     static_assert(identity32->solve(vec<double, 32>{1}) == vec<double, 32>{1});
     // Exercise all columns, a nontrivial permutation, subnormal pivots and
@@ -133,8 +162,57 @@ CH_TEST(iteration_lu_overflow_order_fallback) {
     }
     CHECK(diagonal.solve(rhs) == expected);
     CHECK((diagonal.solve(vec<double, 32>{}) == vec<double, 32>{}));
+    mat<double, 32, 5> columns;
+    columns.set_column(3, rhs);
+    columns.set_column(4, rhs);
+    const auto solved = diagonal.solve(columns);
+    // Unlike the vector solve, a matrix solve multiplies by a representable
+    // reciprocal. At max()/2 this rounds one step away from direct division.
+    for (std::size_t i = 0; i < 32; ++i) {
+        const auto inv = 1.0 / diagonal.factors(i, i);
+        if (is_finite(inv))
+            expected[i] = rhs[diagonal.permutation[i]] * inv;
+    }
+    CHECK(solved.column(3) == expected);
+    CHECK(solved.column(4) == expected);
+
+    // The first column is dense. The next one must skip its own leading
+    // zeros, including the sign of the second zero.
+    auto lower = mat<double, 32, 32>::identity();
+    lower(1, 0) = -1;
+    mat<double, 32, 4> sparse;
+    sparse(0, 0) = 1;
+    sparse(1, 1) = -0.0;
+    const auto solution = solve(lower, sparse);
+    CHECK(solution && std::signbit((*solution)(1, 1)));
 }
 CH_TEST(iteration_eigen_extreme_tangent) {
+    // A rotation followed by a nontrivial permutation of repeated eigenvalues.
+    // Check the association of every eigenvector with its sorted eigenvalue.
+    const auto check_permutation = []<std::size_t n>() {
+        mat<double, n, n> input;
+        for (std::size_t i = 0; i < n; ++i)
+            input(i, i) = static_cast<double>((i * 7) % 5);
+        const auto diagonal = symmetric_eigen(input);
+        CHECK(diagonal && diagonal->converged && diagonal->sweeps == 0);
+        for (std::size_t j = 0; j < n; ++j) {
+            const auto v = diagonal->vectors.column(j);
+            CHECK((input * v == v * diagonal->values[j]));
+        }
+        input(1, n - 2) = input(n - 2, 1) = 0.5;
+        const auto e = symmetric_eigen(input, 0.0, 1);
+        CHECK(e && e->converged && e->sweeps == 1);
+        for (std::size_t j = 0; j < n; ++j) {
+            if (j)
+                CHECK(e->values[j - 1] <= e->values[j]);
+            const auto v = e->vectors.column(j);
+            NEAR(input * v, v * e->values[j], 1e-14);
+        }
+        NEAR(transpose(e->vectors) * e->vectors, (mat<double, n, n>::identity()), 1e-14);
+    };
+    check_permutation.template operator()<5>();
+    check_permutation.template operator()<8>();
+    check_permutation.template operator()<17>();
     mat2d a;
     a(0, 0) = 1;
     a(0, 1) = a(1, 0) = 1e-200;
@@ -165,6 +243,12 @@ CH_TEST(iteration_bezier_bounded_double) {
         return c;
     }();
     static_assert(curve.evaluate(0.5) == vec2d{2.5, 5});
+    constexpr auto halves = curve.split(0.5);
+    static_assert(halves.first.control.back() == halves.second.control.front());
+    static_assert(halves.second.control.back() == curve.control.back());
+    constexpr bezier<double, 2, 0> point{{vec2d{2, 3}}};
+    static_assert(point.split(0.4).first.control == point.control);
+    static_assert(point.split(0.4).second.control == point.control);
 }
 CH_TEST(iteration_matmul_tile_tail) {
     mat<double, 65, 67> a;
@@ -189,6 +273,29 @@ CH_TEST(iteration_matmul_tile_tail) {
         return result;
     }();
     static_assert(identity * column == column);
+}
+CH_TEST(iteration_matmul_multi_column_tiles) {
+    const auto check = []<class T, std::size_t R, std::size_t C>() {
+        constexpr std::size_t K = 33;
+        mat<T, R, K> a;
+        mat<T, K, C> b;
+        for (std::size_t i = 0; i < a.elements.size(); ++i)
+            a.elements[i] = T(i % 13) - T(6);
+        for (std::size_t i = 0; i < b.elements.size(); ++i)
+            b.elements[i] = T(i % 11) - T(5);
+        const auto product = a * b;
+        for (std::size_t j = 0; j < C; ++j)
+            for (std::size_t i = 0; i < R; ++i) {
+                T expected{};
+                for (std::size_t k = 0; k < K; ++k)
+                    expected += a(i, k) * b(k, j);
+                CHECK(product(i, j) == expected);
+            }
+    };
+    check.template operator()<float, 32, 2>();
+    check.template operator()<float, 48, 4>();
+    check.template operator()<double, 40, 6>();
+    check.template operator()<double, 40, 7>();
 }
 CH_TEST(iteration_single_span_spline) {
     bezier<double, 3, 8> curve;

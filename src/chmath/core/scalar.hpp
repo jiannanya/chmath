@@ -103,15 +103,21 @@ template <floating T> [[nodiscard]] inline T wrap_angle(T x) noexcept {
     return r == pi<T> ? -pi<T> : r;
 }
 
+namespace detail {
+template <floating T> [[nodiscard]] inline T scale_product_quotient(T a, T b, T c) noexcept {
+    int ea{}, eb{}, ec{};
+    const T ma = std::frexp(a, &ea), mb = std::frexp(b, &eb), mc = std::frexp(c, &ec);
+    return std::ldexp((ma * mb) / mc, ea + eb - ec);
+}
+} // namespace detail
+
 // Compute a*b/c without avoidable overflow or underflow in the intermediate product.
 template <floating T> [[nodiscard]] inline T multiply_divide(T a, T b, T c) noexcept {
     const T product = a * b;
     if (!is_finite(a) || !is_finite(b) || !is_finite(c) || c == T(0) || a == T(0) || b == T(0) ||
         (is_finite(product) && std::abs(product) >= std::numeric_limits<T>::min()))
         return product / c;
-    int ea{}, eb{}, ec{};
-    const T ma = std::frexp(a, &ea), mb = std::frexp(b, &eb), mc = std::frexp(c, &ec);
-    return std::ldexp((ma * mb) / mc, ea + eb - ec);
+    return detail::scale_product_quotient(a, b, c);
 }
 
 inline constexpr int version_major = 2;

@@ -81,6 +81,24 @@ CH_TEST(adaptive_integration) {
     CHECK(limited && !limited->converged && limited->evaluations <= 5);
     const auto depth = integrate([](double x) { return std::exp(x); }, 0.0, 1.0, 1e-14, 0);
     CHECK(depth && !depth->converged);
+    // Splitting the left child twice crosses a frame boundary. The two
+    // pending right children must resume with the original endpoint samples.
+    constexpr std::array<double, 17> samples{
+        0, 0.5, 1, 0.25, 0.75, 0.125, 0.375, 0.0625, 0.1875,
+        0.3125, 0.4375, 0.625, 0.875, 0.5625, 0.6875, 0.8125, 0.9375};
+    for (std::size_t budget = 3; budget <= samples.size(); ++budget) {
+        std::size_t calls = 0;
+        const auto result = integrate([&](double x) {
+            CHECK(calls < samples.size());
+            CHECK(x == samples[calls]);
+            ++calls;
+            return x * x * x * x;
+        }, 1.0, 0.0, 1e-16, 3, budget);
+        CHECK(result && !result->converged && std::isinf(result->estimated_error));
+        CHECK(result->evaluations == calls && calls == (budget - (budget % 2 == 0)));
+        if (budget == samples.size())
+            NEAR(result->value, -(0.2 + 1.0 / 491520.0), 1e-15);
+    }
     CHECK(!integrate([](double) { return std::numeric_limits<double>::infinity(); }, 0.0, 1.0));
     CHECK(!integrate([](double x) { return x; }, 0.0, 1.0, -1.0));
     CHECK(!integrate([](double x) { return x; }, 0.0, 1.0, 1e-6, 33));

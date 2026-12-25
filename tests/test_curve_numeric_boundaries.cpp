@@ -148,6 +148,39 @@ CH_TEST(curve_bspline_derivative_subnormal_domain) {
     CHECK(d);
     NEAR(*d, vec2d{1, 2}, 1e-12);
 }
+CH_TEST(curve_quintic_linear_precision_across_spans) {
+    // Knot averages as controls reproduce the parameter and its unit derivative.
+    constexpr std::array<double, 13> knots{0, 0, 0, 0, 0, 0, 0.5, 1, 1, 1, 1, 1, 1};
+    constexpr std::array<double, 7> weights{1, 1, 1, 1, 1, 1, 1};
+    std::array<vec2d, 7> controls{};
+    for (std::size_t i = 0; i < controls.size(); ++i)
+        for (std::size_t j = 1; j <= 5; ++j)
+            controls[i][0] += knots[i + j] / 5;
+    const auto spline = bspline_view<double, 2, 5>::create(controls, knots);
+    const auto rational = nurbs_view<double, 2, 5>::create(controls, weights, knots);
+    CHECK(spline && rational);
+    for (double u : {0.0, 0.125, 0.5, 0.75, std::nextafter(1.0, 0.0), 1.0}) {
+        const auto p = spline->evaluate(u), q = rational->evaluate(u), d = spline->derivative(u);
+        CHECK(p && q && d);
+        NEAR((*p)[0], u, 1e-14);
+        NEAR((*q)[0], u, 1e-14);
+        NEAR((*d)[0], 1.0, 1e-14);
+    }
+}
+CH_TEST(curve_quintic_discontinuous_clamped_spans) {
+    constexpr std::array<double, 18> knots{0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2};
+    std::array<vec2d, 12> controls{};
+    for (std::size_t i = 0; i < controls.size(); ++i)
+        controls[i] = vec2d{static_cast<double>(i), i < 6 ? -1.0 : 1.0};
+    const auto spline = bspline_view<double, 2, 5>::create(controls, knots);
+    CHECK(spline);
+    for (double u : {0.0, 0.25, 1.0, 1.5, 2.0}) {
+        const auto p = spline->evaluate(u), d = spline->derivative(u);
+        CHECK(p && d);
+        CHECK(*p == vec2d{5 * u + (u < 1 ? 0 : 1), u < 1 ? -1.0 : 1.0});
+        CHECK(*d == vec2d{5, 0});
+    }
+}
 CH_TEST(curve_nurbs_nan_weight) {
     const std::array w{1.0, boundary::nan, 1.0};
     CHECK(!nurbs_view<double, 2, 2>::create(curve_boundary::control, w, curve_boundary::knots));

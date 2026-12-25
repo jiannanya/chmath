@@ -106,6 +106,11 @@ int main() {
         if (!large_lu)
             return 17;
         checksum += large_lu->solve(large)(0, 0) + large_lu->solve(vec<double, 32>{1})[0];
+        const auto large_inverse = inverse(large);
+        const auto large_solution = solve(large, positive);
+        if (!large_inverse || !large_solution)
+            return 20;
+        checksum += (*large_inverse)(0, 1) + (*large_solution)(0, 0) + determinant(large);
         bezier<double, 3, 8> higher;
         for (std::size_t j = 0; j < higher.control.size(); ++j)
             higher.control[j] = vec3d{double(j), t, double(j % 3)};

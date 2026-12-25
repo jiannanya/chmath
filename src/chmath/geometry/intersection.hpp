@@ -16,6 +16,17 @@ template <floating T> [[nodiscard]] inline T difference_quotient(T a, T b, T div
     const T difference = a - b;
     return is_finite(difference) ? difference / divisor : a / divisor - b / divisor;
 }
+// Convert a finite root of the scaled sphere equation back to ray parameter space.
+// The two scales have already been validated as finite and positive.
+template <floating T>
+[[nodiscard]] inline T unscale_sphere_root(T root, T spatial, T direction) noexcept {
+    const T product = root * spatial;
+    const T magnitude = std::abs(product);
+    if ((magnitude >= std::numeric_limits<T>::min() &&
+         magnitude <= std::numeric_limits<T>::max()) || root == T(0))
+        return product / direction;
+    return scale_product_quotient(root, spatial, direction);
+}
 } // namespace detail
 // Closed intervals: touching counts as a hit. Direction need not be normalized.
 template <floating T, std::size_t N>
@@ -66,11 +77,14 @@ intersect(const ray<T, N> &r, const sphere<T, N> &s, T t_min = T(0),
     const auto d = r.direction / ds;
     oc = scaled_difference ? r.origin / spatial - s.center / spatial : oc / spatial;
     const T radius = s.radius / spatial;
-    const auto roots = solve_quadratic(dot(d, d), T(2) * dot(oc, d), dot(oc, oc) - radius * radius);
+    // At least one component of d is +/-1. Every component of oc is at most
+    // 2 in magnitude, so in these dimensions all three coefficients are finite.
+    const auto roots = detail::solve_quadratic_impl<(N <= 4)>(
+        dot(d, d), T(2) * dot(oc, d), dot(oc, oc) - radius * radius);
     if (!roots || roots->count == 0)
         return std::nullopt;
-    const T a = multiply_divide(roots->values[0], spatial, ds),
-            b = multiply_divide(roots->values[roots->count - 1], spatial, ds);
+    const T a = detail::unscale_sphere_root(roots->values[0], spatial, ds),
+            b = detail::unscale_sphere_root(roots->values[roots->count - 1], spatial, ds);
     t_min = std::max(t_min, a);
     t_max = std::min(t_max, b);
     if (t_min > t_max || !is_finite(t_min))
@@ -88,7 +102,8 @@ template <floating T>
         std::max({std::abs(r.direction[0]), std::abs(r.direction[1]), std::abs(r.direction[2])});
     const auto d = r.direction / ds;
     const T denom = dot(p.normal, d);
-    if (std::abs(denom) <= tolerance * length(p.normal) * length(d))
+    // Max-component scaling bounds dot(d,d) between 1 and 3.
+    if (std::abs(denom) <= tolerance * length(p.normal) * std::sqrt(dot(d, d)))
         return std::nullopt;
     const T t = (-p.signed_distance(r.origin) / denom) / ds;
     if (!is_finite(t) || t < t_min || t > t_max)
@@ -120,7 +135,7 @@ intersect(const ray<T> &r, const triangle<T> &tri, T t_min = T(0),
     e1 /= es;
     e2 /= es;
     const auto d = r.direction / ds, normal = cross(e1, e2), p = cross(d, e2);
-    const T det = dot(e1, p), threshold = tolerance * length(normal) * length(d);
+    const T det = dot(e1, p), threshold = tolerance * length(normal) * std::sqrt(dot(d, d));
     if (cull_back_face ? det <= threshold : std::abs(det) <= threshold)
         return std::nullopt;
     const auto tv = (r.origin - tri.a) / es;
@@ -152,6 +167,14 @@ template <floating T>
     if (!a.valid() || !b.valid() || !is_finite(margin) || margin < T(0))
         return false;
     const auto delta = b.center - a.center;
+    constexpr auto identity = mat<T, 3, 3>::identity();
+    if (a.axes == identity && b.axes == identity && is_finite(delta)) {
+        // All nonzero SAT axes are coordinate axes for this pair.
+        for (std::size_t i = 0; i < 3; ++i)
+            if (std::abs(delta[i]) > (a.half_extent[i] + b.half_extent[i]) + margin)
+                return false;
+        return true;
+    }
     // The six box axes are read once. The original form called column() inside
     // the predicate, which rebuilt both axis sets for every one of the fifteen
     // candidate axes.

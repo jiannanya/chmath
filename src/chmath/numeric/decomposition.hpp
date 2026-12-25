@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chmath/matrix/matrix.hpp>
+#include <utility>
 
 namespace chm {
 
@@ -23,24 +24,73 @@ template <floating T, std::size_t R, std::size_t C>
         scale = std::max(scale, std::abs(a.elements[i]));
     return scale;
 }
-// The lower triangle of the normalized copy becomes L in place.
+// Keep the x86 dense column loop in the same function as its diagonal
+// check. Other targets can skip the scale scan on diagonal inputs.
+#if defined(__x86_64__) || defined(_M_X64)
+inline constexpr bool early_diagonal_cholesky = false;
+#else
+inline constexpr bool early_diagonal_cholesky = true;
+#endif
+
+template <floating T, std::size_t N>
+inline void fill_diagonal_cholesky(std::optional<mat<T, N, N>> &storage, const mat<T, N, N> &a,
+                                   T scale, T tolerance) noexcept {
+    auto &l = *storage;
+    const T factor = std::sqrt(scale);
+    for (std::size_t j = 0; j < N; ++j) {
+        const T x = a(j, j) / scale;
+        if (x <= tolerance) {
+            storage.reset();
+            return;
+        }
+        l(j, j) = std::sqrt(x) * factor;
+    }
+}
+
+// Only the lower triangle is needed for the factorization. Leave the
+// value-initialized upper triangle zero and read its input during validation.
 template <floating T, std::size_t N>
 [[nodiscard]] inline std::optional<mat<T, N, N>>
 cholesky_factor(const mat<T, N, N> &a, T scale, T tolerance) noexcept {
-    auto l = a / scale;
-    // Normalized entries lie in [-1,1], so the absolute tolerance dominates.
-    for (std::size_t i = 0; i < N; ++i)
+    std::optional<mat<T, N, N>> storage;
+    // Subtracting earlier columns' squares cannot fix a nonpositive leading diagonal.
+    if constexpr (N > 1)
+        if (!(a(0, 0) > T(0) && a(1, 1) > T(0)))
+            return storage;
+    auto &l = storage.emplace();
+    if constexpr (check_diagonal<T, N> && !early_diagonal_cholesky) {
+        if (positive_diagonal(a)) {
+            fill_diagonal_cholesky(storage, a, scale, tolerance);
+            return storage;
+        }
+    }
+    for (std::size_t j = 0; j < N; ++j)
+        for (std::size_t i = j; i < N; ++i)
+            l(i, j) = a(i, j) / scale;
+    // Exact rows can skip all upper-triangle divisions. On x86 the
+    // direct tolerance check is faster than a second, strided row scan.
+    for (std::size_t i = 0; i < N; ++i) {
+#if !defined(__x86_64__) && !defined(_M_X64) && !defined(__i386__) && !defined(_M_IX86)
+        bool equal = true;
+        for (std::size_t j = 0; j < i; ++j)
+            equal &= a(i, j) == a(j, i);
+        if (equal)
+            continue;
+#endif
         for (std::size_t j = 0; j < i; ++j) {
+            const T mirrored = a(j, i) / scale;
             if constexpr (std::numeric_limits<T>::digits > std::numeric_limits<double>::digits) {
-                // Equal mirrored entries need no extended-precision subtraction.
-                if (l(i, j) == l(j, i))
+                if (l(i, j) == mirrored)
                     continue;
             }
-            if (std::abs(l(i, j) - l(j, i)) > tolerance)
-                return std::nullopt;
+            if (std::abs(l(i, j) - mirrored) > tolerance) {
+                storage.reset();
+                return storage;
+            }
         }
-    // Accumulate each contiguous column in its original k order.
-    for (std::size_t j = 0; j < N; ++j) {
+    }
+    const auto factor_column = [&](auto column) noexcept {
+        const std::size_t j = column;
         for (std::size_t k = 0; k < j; ++k) {
             const T coefficient = l(j, k);
             for (std::size_t i = j; i < N; ++i)
@@ -48,22 +98,51 @@ cholesky_factor(const mat<T, N, N> &a, T scale, T tolerance) noexcept {
         }
         const T sum = l(j, j);
         if (sum <= tolerance)
-            return std::nullopt;
+            return false;
         const T diagonal = std::sqrt(sum);
         l(j, j) = diagonal;
         for (std::size_t i = j + 1; i < N; ++i)
             l(i, j) /= diagonal;
+        return true;
+    };
+    if constexpr ((N == 16 || N == 32) && (std::same_as<T, float> || std::same_as<T, double>)) {
+        // Fixed column bounds let the compiler specialize the contiguous updates
+        // and SIMD tails. The fold stops as soon as a pivot fails.
+        const bool factored = [&]<std::size_t... J>(std::index_sequence<J...>) {
+            return (factor_column(std::integral_constant<std::size_t, J>{}) && ...);
+        }(std::make_index_sequence<N>{});
+        if (!factored) {
+            storage.reset();
+            return storage;
+        }
+    } else {
+        for (std::size_t j = 0; j < N; ++j)
+            if (!factor_column(j)) {
+                storage.reset();
+                return storage;
+            }
     }
     const T factor = std::sqrt(scale);
-    for (std::size_t j = 0; j < N; ++j) {
-        for (std::size_t i = 0; i < j; ++i)
-            l(i, j) = T(0);
+    for (std::size_t j = 0; j < N; ++j)
         for (std::size_t i = j; i < N; ++i)
             l(i, j) *= factor;
-    }
     if (!is_finite(l))
-        return std::nullopt;
-    return l;
+        storage.reset();
+    return storage;
+}
+
+template <floating T, std::size_t N>
+[[nodiscard]] inline std::optional<mat<T, N, N>>
+diagonal_cholesky(const mat<T, N, N> &a, T tolerance) noexcept {
+    std::optional<mat<T, N, N>> storage;
+    if (!is_finite(tolerance) || tolerance < T(0))
+        return storage;
+    T scale{};
+    for (std::size_t i = 0; i < N; ++i)
+        scale = std::max(scale, a(i, i));
+    storage.emplace();
+    fill_diagonal_cholesky(storage, a, scale, tolerance);
+    return storage;
 }
 } // namespace detail
 
@@ -71,6 +150,10 @@ cholesky_factor(const mat<T, N, N> &a, T scale, T tolerance) noexcept {
 template <floating T, std::size_t N>
 [[nodiscard]] inline std::optional<mat<T, N, N>> cholesky(const mat<T, N, N> &a,
                                                           T tolerance = epsilon<T>) noexcept {
+    if constexpr (detail::check_diagonal<T, N> && detail::early_diagonal_cholesky) {
+        if (detail::positive_diagonal(a))
+            return detail::diagonal_cholesky(a, tolerance);
+    }
     if (!is_finite(a) || !is_finite(tolerance) || tolerance < T(0))
         return std::nullopt;
     if constexpr (N < 16) {
@@ -152,7 +235,34 @@ inline void householder_reduce(mat<T, R, C> &r, Apply apply) noexcept {
         }
         // The pivot column maps directly to +/- its norm; its entries below
         // the diagonal are explicitly zeroed below, so only update later columns.
-        for (std::size_t j = R > 4 ? k + 1 : k; j < C; ++j) {
+        std::size_t j = R > 4 ? k + 1 : k;
+        // Share the reflector across independent columns. On targets
+        // with fused multiply-add, keep the original contiguous dot loop:
+        // interleaving its terms can change which operations are fused.
+        if constexpr (R >= 32 && C >= 16) {
+#if defined(__FMA__) || defined(__ARM_FEATURE_FMA) || defined(_M_ARM64)
+            constexpr bool interleave = false;
+#else
+            constexpr bool interleave = true;
+#endif
+            constexpr std::size_t width = interleave ? 8 : 4;
+            for (; j + width <= C; j += width) {
+                std::array<T, width> d{};
+                if constexpr (!interleave) {
+                    for (std::size_t c = 0; c < width; ++c)
+                        for (std::size_t i = k; i < R; ++i)
+                            d[c] += v[i] * r(i, j + c);
+                } else {
+                    for (std::size_t i = k; i < R; ++i)
+                        for (std::size_t c = 0; c < width; ++c)
+                            d[c] += v[i] * r(i, j + c);
+                }
+                for (std::size_t i = k; i < R; ++i)
+                    for (std::size_t c = 0; c < width; ++c)
+                        r(i, j + c) -= T(2) * v[i] * d[c];
+            }
+        }
+        for (; j < C; ++j) {
             T d{};
             for (std::size_t i = k; i < R; ++i)
                 d += v[i] * r(i, j);
@@ -171,42 +281,74 @@ template <floating T, std::size_t R, std::size_t C>
     requires(R >= C)
 [[nodiscard]] inline std::optional<qr_factorization<T, R, C>>
 factor_qr(const mat<T, R, C> &a) noexcept {
-    if (!is_finite(a))
-        return std::nullopt;
-    qr_factorization<T, R, C> result;
-    result.r = a;
-    detail::householder_reduce(result.r, [&](std::size_t k, const vec<T, R> &v) {
-        if (k == 0) {
-            // The first reflector acts on identity: Q = I - 2 v v^T.
-            // Avoid a matrix-vector product whose nonzero terms are known.
-            for (std::size_t j = 0; j < R; ++j)
-                for (std::size_t i = 0; i < R; ++i)
-                    result.q(i, j) -= T(2) * v[i] * v[j];
-            return;
-        }
-        if constexpr (R <= 4) {
-            for (std::size_t i = 0; i < R; ++i) {
-                T d{};
-                for (std::size_t j = k; j < R; ++j)
-                    d += result.q(i, j) * v[j];
-                for (std::size_t j = k; j < R; ++j)
-                    result.q(i, j) -= T(2) * d * v[j];
+    // For tall matrices the full Q dominates both stack space and copy cost.
+    // Short columns still benefit from the compiler's local-matrix optimizations.
+    constexpr bool long_columns = (std::same_as<T, float> || std::same_as<T, double>) &&
+                                  R >= 1024 / sizeof(T);
+    const auto reduce = [&](qr_factorization<T, R, C> &result) noexcept {
+        result.r = a;
+        detail::householder_reduce(result.r, [&](std::size_t k, const vec<T, R> &v) {
+            if (k == 0) {
+                // The first reflector acts on identity: Q = I - 2 v v^T.
+                // Avoid a matrix-vector product whose nonzero terms are known.
+                for (std::size_t j = 0; j < R; ++j)
+                    for (std::size_t i = 0; i < R; ++i)
+                        result.q(i, j) -= T(2) * v[i] * v[j];
+                return;
             }
-        } else {
-            // Traverse column-major Q contiguously. Each row retains the same
-            // accumulation order, while independent rows can be vectorized.
-            vec<T, R> d;
-            for (std::size_t j = k; j < R; ++j)
-                for (std::size_t i = 0; i < R; ++i)
-                    d[i] += result.q(i, j) * v[j];
-            for (std::size_t j = k; j < R; ++j)
-                for (std::size_t i = 0; i < R; ++i)
-                    result.q(i, j) -= T(2) * d[i] * v[j];
-        }
-    });
-    if (!is_finite(result.q) || !is_finite(result.r))
-        return std::nullopt;
-    return result;
+            if constexpr (R <= 4) {
+                for (std::size_t i = 0; i < R; ++i) {
+                    T d{};
+                    for (std::size_t j = k; j < R; ++j)
+                        d += result.q(i, j) * v[j];
+                    for (std::size_t j = k; j < R; ++j)
+                        result.q(i, j) -= T(2) * d * v[j];
+                }
+            } else {
+                // Traverse column-major Q contiguously. Each row retains the same
+                // accumulation order, while independent rows can be vectorized.
+                vec<T, R> d;
+                std::size_t column = k;
+                if constexpr (long_columns) {
+                    // Load and store each accumulator once per column group.
+                    // Keep the reflector products in their original order.
+#if defined(__x86_64__) || defined(_M_X64)
+                    constexpr std::size_t width = 2;
+#else
+                    constexpr std::size_t width = 4;
+#endif
+                    for (; R - column >= width; column += width)
+                        for (std::size_t i = 0; i < R; ++i) {
+                            T sum = d[i];
+                            for (std::size_t j = 0; j < width; ++j)
+                                sum += result.q(i, column + j) * v[column + j];
+                            d[i] = sum;
+                        }
+                }
+                for (std::size_t j = column; j < R; ++j)
+                    for (std::size_t i = 0; i < R; ++i)
+                        d[i] += result.q(i, j) * v[j];
+                for (std::size_t j = k; j < R; ++j)
+                    for (std::size_t i = 0; i < R; ++i)
+                        result.q(i, j) -= T(2) * d[i] * v[j];
+            }
+        });
+        return is_finite(result.q) && is_finite(result.r);
+    };
+    // Construct large results in the return slot, including tall, narrow inputs.
+    if constexpr (long_columns || (R >= 32 && C * 2 >= R)) {
+        std::optional<qr_factorization<T, R, C>> storage;
+        if (is_finite(a) && !reduce(storage.emplace()))
+            storage.reset();
+        return storage;
+    } else {
+        if (!is_finite(a))
+            return std::nullopt;
+        qr_factorization<T, R, C> result;
+        if (!reduce(result))
+            return std::nullopt;
+        return result;
+    }
 }
 template <floating T, std::size_t R, std::size_t C>
     requires(R >= C)
@@ -262,6 +404,26 @@ template <floating T, std::size_t N> struct symmetric_eigen_result {
     bool converged = false;
 };
 namespace detail {
+template <floating T, std::size_t N>
+[[nodiscard]] inline std::array<std::size_t, N>
+eigenpair_order(symmetric_eigen_result<T, N> &result) noexcept {
+    std::array<std::size_t, N> rows;
+    for (std::size_t i = 0; i < N; ++i)
+        rows[i] = i;
+    for (std::size_t i = 0; i < N; ++i) {
+        auto value = result.values[i];
+        auto row = rows[i];
+        for (std::size_t j = i + 1; j < N; ++j) {
+            if (result.values[j] < value) {
+                std::swap(value, result.values[j]);
+                std::swap(row, rows[j]);
+            }
+        }
+        result.values[i] = value;
+        rows[i] = row;
+    }
+    return rows;
+}
 // Without rotations, column j contains one unit entry. Carry its row through
 // exactly the original exchanges, including the ordering of repeated values.
 template <floating T, std::size_t N>
@@ -284,21 +446,7 @@ inline void sort_unrotated_eigenpairs(symmetric_eigen_result<T, N> &result) noex
         }
         return;
     }
-    std::array<std::size_t, N> rows;
-    for (std::size_t i = 0; i < N; ++i)
-        rows[i] = i;
-    for (std::size_t i = 0; i < N; ++i) {
-        auto value = result.values[i];
-        auto row = rows[i];
-        for (std::size_t j = i + 1; j < N; ++j) {
-            if (result.values[j] < value) {
-                std::swap(value, result.values[j]);
-                std::swap(row, rows[j]);
-            }
-        }
-        result.values[i] = value;
-        rows[i] = row;
-    }
+    const auto rows = eigenpair_order(result);
     for (std::size_t i = 0; i < N; ++i) {
         result.vectors(i, i) = T(0);
         result.vectors(rows[i], i) = T(1);
@@ -334,36 +482,39 @@ template <floating T, std::size_t N>
 [[nodiscard]] inline std::optional<symmetric_eigen_result<T, N>>
 symmetric_eigen(const mat<T, N, N> &input, T tolerance = epsilon<T>,
                 std::size_t max_sweeps = 32) noexcept {
+    std::optional<symmetric_eigen_result<T, N>> storage;
     if (!is_finite(input) || !is_finite(tolerance) || tolerance < T(0))
-        return std::nullopt;
+        return storage;
+    // For tiny fixed matrices the direct loops unroll more efficiently.
+    constexpr bool use_permutation = N > 4;
     std::size_t gaps = 0;
-    if constexpr (N >= 16)
+    if constexpr (use_permutation)
         gaps = detail::zero_diagonal_gaps(input);
     T scale{};
-    if (N >= 16 && gaps == N - 1) {
+    if (use_permutation && gaps == N - 1) {
         for (std::size_t i = 0; i < N; ++i)
             scale = std::max(scale, std::abs(input(i, i)));
     } else {
         scale = detail::matrix_abs_max(input);
     }
-    symmetric_eigen_result<T, N> result;
     if (scale == T(0)) {
-        result.converged = true;
-        return result;
+        storage.emplace().converged = true;
+        return storage;
     }
-    if constexpr (N >= 16) {
+    if constexpr (use_permutation) {
         if (gaps == N - 1) {
+            auto &result = storage.emplace();
             result.converged = true;
             // Retain the rounding of the scaled Jacobi solver.
             for (std::size_t i = 0; i < N; ++i)
                 result.values[i] = (input(i, i) / scale) * scale;
             if (!detail::finish_unrotated_eigenpairs(result))
-                return std::nullopt;
-            return result;
+                storage.reset();
+            return storage;
         }
     }
-    auto a = N < 16 ? input / scale : input;
-    if constexpr (N >= 16) {
+    auto a = !use_permutation ? input / scale : input;
+    if constexpr (use_permutation) {
         if (gaps == 0) {
             a /= scale;
         } else {
@@ -382,9 +533,10 @@ symmetric_eigen(const mat<T, N, N> &input, T tolerance = epsilon<T>,
     for (std::size_t i = 0; i < N; ++i)
         for (std::size_t j = i + 1; j < N; ++j) {
             if (!detail::almost_equal_value(a(i, j), a(j, i), tolerance, tolerance))
-                return std::nullopt;
+                return storage;
             a(i, j) = (a(i, j) + a(j, i)) / T(2);
         }
+    auto &result = storage.emplace();
     for (std::size_t sweep = 0; sweep <= max_sweeps; ++sweep) {
         bool needs_rotation = false;
         for (std::size_t j = 1; j < N && !needs_rotation; ++j)
@@ -438,26 +590,39 @@ symmetric_eigen(const mat<T, N, N> &input, T tolerance = epsilon<T>,
     }
     for (std::size_t i = 0; i < N; ++i)
         result.values[i] = a(i, i) * scale;
-    if constexpr (N >= 16) {
+    if constexpr (use_permutation) {
         if (result.sweeps == 0) {
             if (!detail::finish_unrotated_eigenpairs(result))
-                return std::nullopt;
-            return result;
+                storage.reset();
+            return storage;
         }
-    }
-    // Ascending sort by exchanging the eigenvalue together with its eigenvector
-    // column element by element; the previous form rebuilt three column
-    // temporaries per exchange.
-    for (std::size_t i = 0; i < N; ++i)
-        for (std::size_t j = i + 1; j < N; ++j)
-            if (result.values[j] < result.values[i]) {
-                std::swap(result.values[i], result.values[j]);
+        // Sort indices with the same exchanges as the small solver, then
+        // follow each cycle once. This bounds column traffic by O(N^2)
+        // without changing the tie order for repeated eigenvalues.
+        auto order = detail::eigenpair_order(result);
+        for (std::size_t i = 0; i < N; ++i) {
+            std::size_t j = i;
+            while (order[j] != i) {
+                const auto next = order[j];
                 for (std::size_t k = 0; k < N; ++k)
-                    std::swap(result.vectors(k, i), result.vectors(k, j));
+                    std::swap(result.vectors(k, j), result.vectors(k, next));
+                order[j] = j;
+                j = next;
             }
+            order[j] = j;
+        }
+    } else {
+        for (std::size_t i = 0; i < N; ++i)
+            for (std::size_t j = i + 1; j < N; ++j)
+                if (result.values[j] < result.values[i]) {
+                    std::swap(result.values[i], result.values[j]);
+                    for (std::size_t k = 0; k < N; ++k)
+                        std::swap(result.vectors(k, i), result.vectors(k, j));
+                }
+    }
     if (!is_finite(result.values))
-        return std::nullopt;
-    return result;
+        storage.reset();
+    return storage;
 }
 
 } // namespace chm

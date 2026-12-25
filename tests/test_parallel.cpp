@@ -48,6 +48,7 @@ CH_TEST(parallel_configuration_is_reported) {
     // Short batches and explicit serial requests never split.
     CHECK(parallel_workers(0U) == 0U);
     CHECK(parallel_workers(parallel_min_chunk - 1U, 8U) == 1U);
+    CHECK(parallel_workers(parallel_min_chunk * 2U - 1U, 8U) == 1U);
     CHECK(parallel_workers(parallel_min_chunk * 8U, 1U) == 1U);
     // Requests are clamped to the hardware and to the available item budget.
     CHECK(parallel_workers(parallel_min_chunk * 8U, 1000U) <= hardware);
@@ -172,14 +173,15 @@ CH_TEST(parallel_propagates_body_exceptions) {
         caught_caller = std::string_view{error.what()} == "caller range";
     }
     CHECK(caught_caller);
+    const auto first_worker = detail::aligned_split(count, parallel_workers(count, 4U), sizeof(int), 1U);
     bool caught_worker = false;
     try {
         parallel_for(count, 4U, sizeof(int), [](std::size_t begin, std::size_t) {
             if (begin != 0U)
-                throw std::runtime_error{"worker range"};
+                throw begin;
         });
-    } catch (const std::runtime_error &error) {
-        caught_worker = std::string_view{error.what()} == "worker range";
+    } catch (std::size_t begin) {
+        caught_worker = begin == first_worker;
     }
     CHECK(caught_worker);
 }
@@ -270,6 +272,9 @@ CH_TEST(parallel_batch_cross_and_dot_match_serial) {
     CHECK(cross_batch(a, b, soa3<float>{dx, dy, dz}, 8U));
     for (std::size_t i = 0; i < n; ++i)
         NEAR((vec3f{dx[i], dy[i], dz[i]}), (vec3f{cx[i], cy[i], cz[i]}), 1e-5F);
+    CHECK(dot_batch(a, b, std::span<float>{bx}, 8U));
+    for (std::size_t i = 0; i < n; ++i)
+        NEAR(bx[i], dots_ref[i], 1e-5F);
 }
 
 CH_TEST(parallel_batch_validation_precedes_writes) {
@@ -290,6 +295,10 @@ CH_TEST(parallel_batch_validation_precedes_writes) {
     const const_soa3<float> overlapping_input{std::span<float>{wide}.subspan(0U, n), y, z};
     const soa3<float> overlapping_output{std::span<float>{wide}.subspan(1U, n), oy, oz};
     CHECK(!transform_points(a, overlapping_input, overlapping_output, 8U));
+    CHECK(!normalize_vectors(overlapping_input, overlapping_output, 8U));
+    CHECK(!cross_batch(input, overlapping_input, overlapping_output, 8U));
+    CHECK(!dot_batch(input, overlapping_input, overlapping_output.x, 8U));
+    CHECK(std::all_of(wide.begin(), wide.end(), [](float value) { return value == sentinel; }));
     for (std::size_t i = 0; i < n; ++i) {
         CHECK(ox[i] == sentinel);
         CHECK(oy[i] == sentinel);
