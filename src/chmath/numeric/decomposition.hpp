@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chmath/matrix/matrix.hpp>
+#include <cstdint>
 #include <utility>
 
 namespace chm {
@@ -199,17 +200,99 @@ struct qr_factorization {
     mat<T, R, C> r{};
 };
 namespace detail {
+template <floating T>
+[[nodiscard]] inline T reflector_scale(const T *column, std::size_t count) noexcept {
+    constexpr std::size_t width = 8;
+    std::array<T, width> maxima{};
+    std::size_t i = 0;
+    for (; count - i >= width; i += width)
+        for (std::size_t j = 0; j < width; ++j)
+            maxima[j] = std::max(maxima[j], std::abs(column[i + j]));
+    T scale = *std::max_element(maxima.begin(), maxima.end());
+    for (; i < count; ++i)
+        scale = std::max(scale, std::abs(column[i]));
+    return scale;
+}
+
+template <floating T, std::size_t R>
+[[nodiscard]] inline std::optional<vec<T, 1>>
+least_squares_column(const mat<T, R, 1> &a, const vec<T, R> &b, T tolerance) noexcept {
+    const T scale = reflector_scale(a.data(), R);
+    if (scale == T(0))
+        return std::nullopt;
+    const T first = a(0, 0) / scale;
+    T squared{};
+    for (std::size_t i = 0; i < R; ++i) {
+        const T x = a(i, 0) / scale;
+        squared += x * x;
+    }
+    const T norm = std::sqrt(squared);
+    const T diagonal = -std::copysign(norm, first) * scale;
+    if (!is_finite(diagonal) || std::abs(diagonal) / scale <= tolerance)
+        return std::nullopt;
+    const T reciprocal = T(1) / std::sqrt(T(2) * norm * (norm + std::abs(first)));
+    const T top = (first + std::copysign(norm, first)) * reciprocal;
+    // The last reflection only needs the leading transformed RHS value.
+    // Recreate the normalized column in complete blocks to keep the original
+    // dot-product order without a scratch vector the height of the matrix.
+    const auto project = [&](auto value) {
+        constexpr std::size_t group = 64;
+        static_assert(R % group == 0);
+        T d{};
+        for (std::size_t i = 0; i < R; i += group) {
+            std::array<T, group> part;
+            for (std::size_t j = 0; j < group; ++j)
+                part[j] = a(i + j, 0) / scale;
+            if (i == 0)
+                part[0] += std::copysign(norm, first);
+            for (std::size_t j = 0; j < group; ++j) {
+                const T v = part[j] * reciprocal;
+                d += v * value(i + j);
+            }
+        }
+        return d;
+    };
+    T d = project([&](std::size_t i) { return b[i]; });
+    T rhs;
+    if (!is_finite(d)) {
+        const T rhs_scale = reflector_scale(b.data(), R);
+        d = project([&](std::size_t i) { return b[i] / rhs_scale; });
+        rhs = (b[0] / rhs_scale - T(2) * top * d) * rhs_scale;
+    } else {
+        const T value = b[0] - T(2) * top * d;
+        rhs = is_finite(value) ? value : (b[0] / T(2) - top * d) * T(2);
+    }
+    const T x = rhs / diagonal;
+    if (!is_finite(x))
+        return std::nullopt;
+    return vec<T, 1>{x};
+}
+
 // Apply each reflector to R and let the caller accumulate Q or transform a RHS.
 // The latter avoids the R-by-R workspace and O(R*R*C) work of forming full Q.
-template <floating T, std::size_t R, std::size_t C, class Apply>
+template <bool Pack = false, floating T, std::size_t R, std::size_t C, class Apply>
 inline void householder_reduce(mat<T, R, C> &r, Apply apply) noexcept {
     for (std::size_t k = 0; k < C; ++k) {
-        vec<T, R> v;
+        // A least-squares solve needs only the upper triangle after each
+        // reflection. Store the reflector in its own column until apply().
+        std::conditional_t<Pack, T *, vec<T, R>> v;
+        if constexpr (Pack)
+            v = r.data() + k * R;
+        T diagonal{};
         T scale{};
-        for (std::size_t i = k; i < R; ++i)
-            scale = std::max(scale, std::abs(r(i, k)));
-        if (scale == T(0))
-            continue;
+        if constexpr (Pack) {
+            scale = reflector_scale(v + k, R - k);
+            if (scale == T(0) || !is_finite(scale)) {
+                // Record rank loss for the backward solve.
+                r(k, k) = T(0);
+                return;
+            }
+        } else {
+            for (std::size_t i = k; i < R; ++i)
+                scale = std::max(scale, std::abs(r(i, k)));
+            if (scale == T(0))
+                continue;
+        }
         for (std::size_t i = k; i < R; ++i)
             v[i] = r(i, k) / scale;
         if constexpr (R <= 4) {
@@ -228,18 +311,20 @@ inline void householder_reduce(mat<T, R, C> &r, Apply apply) noexcept {
                 squared += v[i] * v[i];
             const T norm = std::sqrt(squared);
             const T reciprocal = T(1) / std::sqrt(T(2) * norm * (norm + std::abs(v[k])));
-            r(k, k) = -std::copysign(norm, v[k]) * scale;
+            diagonal = -std::copysign(norm, v[k]) * scale;
+            if constexpr (!Pack)
+                r(k, k) = diagonal;
             v[k] += std::copysign(norm, v[k]);
             for (std::size_t i = k; i < R; ++i)
                 v[i] *= reciprocal;
         }
-        // The pivot column maps directly to +/- its norm; its entries below
-        // the diagonal are explicitly zeroed below, so only update later columns.
+        // The pivot column maps directly to +/- its norm. Only full QR
+        // needs the entries below that diagonal explicitly zeroed.
         std::size_t j = R > 4 ? k + 1 : k;
         // Share the reflector across independent columns. On targets
         // with fused multiply-add, keep the original contiguous dot loop:
         // interleaving its terms can change which operations are fused.
-        if constexpr (R >= 32 && C >= 16) {
+        if constexpr (R >= 32 && (C >= 16 || (Pack && C > 8))) {
 #if defined(__FMA__) || defined(__ARM_FEATURE_FMA) || defined(_M_ARM64)
             constexpr bool interleave = false;
 #else
@@ -270,8 +355,11 @@ inline void householder_reduce(mat<T, R, C> &r, Apply apply) noexcept {
                 r(i, j) -= T(2) * v[i] * d;
         }
         apply(k, v);
-        for (std::size_t i = k + 1; i < R; ++i)
-            r(i, k) = T(0);
+        if constexpr (Pack)
+            r(k, k) = diagonal;
+        else
+            for (std::size_t i = k + 1; i < R; ++i)
+                r(i, k) = T(0);
     }
 }
 } // namespace detail
@@ -356,31 +444,56 @@ template <floating T, std::size_t R, std::size_t C>
 least_squares(const mat<T, R, C> &a, const vec<T, R> &b, T tolerance = epsilon<T>) noexcept {
     if (!is_finite(a) || !is_finite(b) || !is_finite(tolerance) || tolerance < T(0))
         return std::nullopt;
+    // Reuse the working matrix for tall, narrow systems. Wider systems
+    // benefit from keeping a separate reflector for the grouped updates.
+    constexpr bool packed = R >= 128 && C < 16 &&
+                            (std::same_as<T, float> || std::same_as<T, double>);
+    if constexpr (packed && C == 1 && R % 64 == 0)
+        return detail::least_squares_column(a, b, tolerance);
     auto r = a;
-    auto rhs = b;
-    detail::householder_reduce(r, [&](std::size_t k, const vec<T, R> &v) {
+    // Once the first reflector has been applied to all columns, overwrite
+    // it with the RHS. Save the first entry separately for the restored pivot.
+    T first{};
+    std::conditional_t<packed, T *, vec<T, R>> rhs;
+    if constexpr (packed)
+        rhs = r.data();
+    else
+        rhs = b;
+    detail::householder_reduce<packed>(r, [&](std::size_t k, const auto &v) {
+        const auto &source = [&]() -> decltype(auto) {
+            if constexpr (packed)
+                return k == 0 ? b.data() : rhs;
+            else
+                return (rhs);
+        }();
+        const std::size_t end = packed && k + 1 == C ? k + 1 : R;
         T d{};
         for (std::size_t i = k; i < R; ++i)
-            d += v[i] * rhs[i];
+            d += v[i] * source[i];
         if (!is_finite(d)) {
             // A projection can overflow even when the reflected RHS is finite.
             T rhs_scale{};
             for (std::size_t i = k; i < R; ++i)
-                rhs_scale = std::max(rhs_scale, std::abs(rhs[i]));
+                rhs_scale = std::max(rhs_scale, std::abs(source[i]));
             d = T(0);
             for (std::size_t i = k; i < R; ++i)
-                d += v[i] * (rhs[i] / rhs_scale);
-            for (std::size_t i = k; i < R; ++i)
-                rhs[i] = (rhs[i] / rhs_scale - T(2) * v[i] * d) * rhs_scale;
+                d += v[i] * (source[i] / rhs_scale);
+            for (std::size_t i = k; i < end; ++i)
+                rhs[i] = (source[i] / rhs_scale - T(2) * v[i] * d) * rhs_scale;
         } else {
-            for (std::size_t i = k; i < R; ++i) {
-                const T value = rhs[i] - T(2) * v[i] * d;
-                rhs[i] = is_finite(value) ? value : (rhs[i] / T(2) - v[i] * d) * T(2);
+            for (std::size_t i = k; i < end; ++i) {
+                const T value = source[i] - T(2) * v[i] * d;
+                rhs[i] = is_finite(value) ? value : (source[i] / T(2) - v[i] * d) * T(2);
             }
         }
+        if constexpr (packed)
+            if (k == 0)
+                first = rhs[0];
     });
-    if (!is_finite(r))
-        return std::nullopt;
+    if constexpr (!packed) {
+        if (!is_finite(r))
+            return std::nullopt;
+    }
     vec<T, C> x;
     const T scale = detail::matrix_abs_max(a);
     if (scale == T(0))
@@ -388,7 +501,13 @@ least_squares(const mat<T, R, C> &a, const vec<T, R> &b, T tolerance = epsilon<T
     for (std::size_t i = C; i-- > 0;) {
         if (std::abs(r(i, i)) / scale <= tolerance)
             return std::nullopt;
-        x[i] = rhs[i];
+        // A nonfinite off-diagonal entry propagates to x. An infinite
+        // diagonal could instead produce zero, so reject it explicitly.
+        if constexpr (packed) {
+            if (!is_finite(r(i, i)))
+                return std::nullopt;
+        }
+        x[i] = packed && i == 0 ? first : rhs[i];
         for (std::size_t j = i + 1; j < C; ++j)
             x[i] -= r(i, j) * x[j];
         x[i] /= r(i, i);
@@ -404,12 +523,17 @@ template <floating T, std::size_t N> struct symmetric_eigen_result {
     bool converged = false;
 };
 namespace detail {
+// Keep the permutation small when separating the large Jacobi workspace.
+template <std::size_t N>
+using eigen_index = std::conditional_t<(N >= 64 && N <= std::numeric_limits<std::uint16_t>::max()),
+                                       std::uint16_t, std::size_t>;
+
 template <floating T, std::size_t N>
-[[nodiscard]] inline std::array<std::size_t, N>
+[[nodiscard]] inline std::array<eigen_index<N>, N>
 eigenpair_order(symmetric_eigen_result<T, N> &result) noexcept {
-    std::array<std::size_t, N> rows;
+    std::array<eigen_index<N>, N> rows;
     for (std::size_t i = 0; i < N; ++i)
-        rows[i] = i;
+        rows[i] = static_cast<eigen_index<N>>(i);
     for (std::size_t i = 0; i < N; ++i) {
         auto value = result.values[i];
         auto row = rows[i];
@@ -477,31 +601,46 @@ template <floating T, std::size_t N>
         sort_unrotated_eigenpairs(result);
     return true;
 }
-} // namespace detail
 template <floating T, std::size_t N>
 [[nodiscard]] inline std::optional<symmetric_eigen_result<T, N>>
-symmetric_eigen(const mat<T, N, N> &input, T tolerance = epsilon<T>,
-                std::size_t max_sweeps = 32) noexcept {
+eigen_general(const mat<T, N, N> &input, T tolerance, std::size_t max_sweeps,
+              std::size_t gaps) noexcept {
     std::optional<symmetric_eigen_result<T, N>> storage;
-    if (!is_finite(input) || !is_finite(tolerance) || tolerance < T(0))
-        return storage;
+    if constexpr (N < 64) {
+        if (!is_finite(input) || !is_finite(tolerance) || tolerance < T(0))
+            return storage;
+    }
     // For tiny fixed matrices the direct loops unroll more efficiently.
     constexpr bool use_permutation = N > 4;
-    std::size_t gaps = 0;
-    if constexpr (use_permutation)
+    if constexpr (use_permutation && N < 64)
         gaps = detail::zero_diagonal_gaps(input);
     T scale{};
-    if (use_permutation && gaps == N - 1) {
+    if (N < 64 && use_permutation && gaps == N - 1) {
         for (std::size_t i = 0; i < N; ++i)
             scale = std::max(scale, std::abs(input(i, i)));
+    } else if (N >= 64 && gaps != 0) {
+        // The complete gaps were already checked for zero. Validate the
+        // intervening diagonal entries and the unexamined suffix only.
+        for (std::size_t i = 0; i < gaps; ++i) {
+            if (!is_finite(input(i, i)))
+                return storage;
+            scale = std::max(scale, std::abs(input(i, i)));
+        }
+        for (std::size_t i = gaps * (N + 1); i < N * N; ++i) {
+            if (!is_finite(input.elements[i]))
+                return storage;
+            scale = std::max(scale, std::abs(input.elements[i]));
+        }
     } else {
+        if (N >= 64 && !is_finite(input))
+            return storage;
         scale = detail::matrix_abs_max(input);
     }
     if (scale == T(0)) {
         storage.emplace().converged = true;
         return storage;
     }
-    if constexpr (use_permutation) {
+    if constexpr (use_permutation && N < 64) {
         if (gaps == N - 1) {
             auto &result = storage.emplace();
             result.converged = true;
@@ -513,7 +652,9 @@ symmetric_eigen(const mat<T, N, N> &input, T tolerance = epsilon<T>,
             return storage;
         }
     }
-    auto a = !use_permutation ? input / scale : input;
+    // Align the large workspace for the repeated column rotations.
+    alignas(N >= 64 ? 64 : alignof(mat<T, N, N>))
+        auto a = !use_permutation ? input / scale : input;
     if constexpr (use_permutation) {
         if (gaps == 0) {
             a /= scale;
@@ -606,10 +747,10 @@ symmetric_eigen(const mat<T, N, N> &input, T tolerance = epsilon<T>,
                 const auto next = order[j];
                 for (std::size_t k = 0; k < N; ++k)
                     std::swap(result.vectors(k, j), result.vectors(k, next));
-                order[j] = j;
+                order[j] = static_cast<eigen_index<N>>(j);
                 j = next;
             }
-            order[j] = j;
+            order[j] = static_cast<eigen_index<N>>(j);
         }
     } else {
         for (std::size_t i = 0; i < N; ++i)
@@ -625,4 +766,49 @@ symmetric_eigen(const mat<T, N, N> &input, T tolerance = epsilon<T>,
     return storage;
 }
 
+template <floating T, std::size_t N>
+[[nodiscard]] inline std::optional<symmetric_eigen_result<T, N>>
+diagonal_eigen(const mat<T, N, N> &input) noexcept {
+    std::optional<symmetric_eigen_result<T, N>> storage;
+    T scale{};
+    for (std::size_t i = 0; i < N; ++i) {
+        if (!is_finite(input(i, i)))
+            return storage;
+        scale = std::max(scale, std::abs(input(i, i)));
+    }
+    auto &result = storage.emplace();
+    result.converged = true;
+    if (scale != T(0)) {
+        // Retain the rounding of the scaled Jacobi solver.
+        for (std::size_t i = 0; i < N; ++i)
+            result.values[i] = (input(i, i) / scale) * scale;
+        if (!finish_unrotated_eigenpairs(result))
+            storage.reset();
+    }
+    return storage;
+}
+} // namespace detail
+template <floating T, std::size_t N>
+[[nodiscard]] inline std::optional<symmetric_eigen_result<T, N>>
+symmetric_eigen(const mat<T, N, N> &input, T tolerance = epsilon<T>,
+                std::size_t max_sweeps = 32) noexcept {
+    if constexpr (N >= 64) {
+        if (!is_finite(tolerance) || tolerance < T(0))
+            return std::nullopt;
+        const auto gaps = detail::zero_diagonal_gaps(input);
+        if (gaps == N - 1)
+            return detail::diagonal_eigen(input);
+        // Keep the N-by-N Jacobi workspace out of the diagonal path.
+#if defined(__clang__) && __has_cpp_attribute(clang::noinline)
+        [[clang::noinline]]
+#endif
+        return detail::eigen_general(input, tolerance, max_sweeps, gaps);
+    } else {
+        // Retain the original single call frame for small matrices.
+#if defined(__clang__) && __has_cpp_attribute(clang::always_inline)
+        [[clang::always_inline]]
+#endif
+        return detail::eigen_general(input, tolerance, max_sweeps, 0);
+    }
+}
 } // namespace chm

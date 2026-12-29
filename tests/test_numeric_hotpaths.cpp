@@ -100,6 +100,62 @@ CH_TEST(numeric_hotpath_least_squares_scaling_and_failures) {
     CHECK(!least_squares(threshold, vec<double, 8>{1}, 1e-7));
     CHECK(least_squares(threshold, vec<double, 8>{1}, 1e-9));
 }
+CH_TEST(numeric_hotpath_tall_single_column) {
+    const auto check = []<floating T, std::size_t R>() {
+        mat<T, R, 1> a;
+        vec<T, R> b;
+        const T large = std::numeric_limits<T>::max() * T(0.8);
+        const T tol = T(16) * std::numeric_limits<T>::epsilon();
+        CHECK(!least_squares(a, b));
+        a(0, 0) = T(1);
+        b[0] = large;
+        // Doubling the projected first entry would overflow.
+        auto x = least_squares(a, b);
+        CHECK(x);
+        NEAR((*x)[0] / large, T(1), tol);
+        CHECK(!least_squares(a, b, T(1)));
+        a(0, 0) = -T(0);
+        a(R - 1, 0) = T(1);
+        b[R - 1] = -large;
+        // The dot product itself overflows before rescaling the RHS.
+        x = least_squares(a, b);
+        CHECK(x);
+        NEAR((*x)[0] / large, T(-1), tol);
+        a(R - 1, 0) = std::numeric_limits<T>::infinity();
+        CHECK(!least_squares(a, b));
+    };
+    check.template operator()<float, 128>();
+    check.template operator()<double, 320>();
+    check.template operator()<double, 193>();
+}
+CH_TEST(numeric_hotpath_tall_least_squares) {
+    const auto check = []<floating T, std::size_t R, std::size_t C>() {
+        mat<T, R, C> a;
+        vec<T, C> expected;
+        for (std::size_t j = 0; j < C; ++j) {
+            expected[j] = T(j) - T(2.5);
+            for (std::size_t i = 0; i < R; ++i)
+                a(i, j) = T((i + 3) * (j + 1) % 17) / T(32);
+            a(R - 1 - j, j) += T(2);
+        }
+        const auto original = a;
+        const auto b = a * expected;
+        const auto x = least_squares(a, b);
+        CHECK(x && a == original);
+        NEAR(*x, expected, std::same_as<T, float> ? T(2e-4) : T(2e-12));
+        a.set_column(C / 2, vec<T, R>{});
+        CHECK(!least_squares(a, b, T(0)));
+        a = original;
+        a.set_column(0, vec<T, R>{});
+        CHECK(!least_squares(a, b));
+        a = original;
+        a.set_column(C - 1, vec<T, R>{std::numeric_limits<T>::max()});
+        CHECK(!least_squares(a, b));
+    };
+    check.template operator()<float, 129, 3>();
+    check.template operator()<float, 128, 11>();
+    check.template operator()<double, 256, 8>();
+}
 CH_TEST(numeric_hotpath_lu_large_float) {
     numeric_hotpaths::lu_residuals<float, 5>();
     numeric_hotpaths::lu_residuals<float, 16>();
@@ -109,6 +165,58 @@ CH_TEST(numeric_hotpath_lu_large_double) {
     numeric_hotpaths::lu_residuals<double, 8>();
     numeric_hotpaths::lu_residuals<double, 32>();
     numeric_hotpaths::lu_residuals<double, 35>();
+}
+CH_TEST(numeric_hotpath_upper_triangular) {
+    const auto check = []<floating T, std::size_t N>() {
+        using M = mat<T, N, N>;
+        M a = M::identity();
+        vec<T, N> b;
+        mat<T, N, 5> rhs;
+        for (std::size_t i = 0; i < N; ++i) {
+            if (i + 1 < N)
+                a(i, i + 1) = T(-0.25);
+            b[i] = T(i % 7) - T(3);
+            for (std::size_t j = 0; j < 5; ++j)
+                rhs(i, j) = b[i] + T(j);
+        }
+        a(0, N - 1) = T(4);
+        const auto lu = factor_lu(a);
+        CHECK(lu && lu->parity == 1 && lu->factors == a && determinant(a) == T(1));
+        for (std::size_t i = 0; i < N; ++i)
+            CHECK(lu->permutation[i] == i);
+        const auto x = solve(a, b);
+        const auto y = solve(a, rhs);
+        const auto inv = inverse(a);
+        CHECK(x && *x == lu->solve(b));
+        CHECK(y && *y == lu->solve(rhs));
+        CHECK(inv && *inv == lu->solve(M::identity()));
+        CHECK(!factor_lu(a, T(0.25)) && !inverse(a, T(0.25)));
+        CHECK(!solve(a, b, T(0.25)) && !solve(a, rhs, T(0.25)));
+        CHECK(factor_lu(a, std::nextafter(T(0.25), T(0))));
+        // A negative zero can change sign under an otherwise empty update.
+        a(1, 3) = -T(0);
+        a(0, 3) = T(-1);
+        const auto signed_lu = factor_lu(a);
+        CHECK(signed_lu && !std::signbit(signed_lu->factors(1, 3)));
+        a(7, 7) = T(0.125);
+        a(N - 4, 7) = T(2);
+        const auto pivoted = factor_lu(a);
+        CHECK(pivoted && pivoted->permutation[7] == N - 4);
+        // Reverse column updates overflow before the two terms cancel.
+        a = M::identity();
+        a(0, N - 2) = T(1);
+        a(0, N - 1) = T(-1);
+        b[0] = b[N - 2] = b[N - 1] = std::numeric_limits<T>::max();
+        rhs.set_column(4, b);
+        const auto retry = solve(a, rhs);
+        CHECK(solve(a, b) == b);
+        CHECK(retry && retry->column(4) == b);
+        a(2, N - 1) = std::numeric_limits<T>::infinity();
+        CHECK(!factor_lu(a) && !solve(a, b) && !inverse(a));
+        CHECK(std::isnan(determinant(a)));
+    };
+    check.template operator()<float, 97>();
+    check.template operator()<double, 128>();
 }
 CH_TEST(numeric_hotpath_lu_large_tiny_and_constexpr) {
     constexpr auto lu = factor_lu(mat<double, 16, 16>::identity());
@@ -294,4 +402,79 @@ CH_TEST(numeric_hotpath_diagonal_check_interior_entries) {
     NEAR(*l * transpose(*l), a, epsilon<double>);
     a(7, 21) = std::numeric_limits<double>::quiet_NaN();
     CHECK(!factor_lu(a) && !inverse(a) && !cholesky(a));
+}
+
+CH_TEST(numeric_hotpath_direct_diagonal_solve) {
+    const auto check = []<class T, std::size_t N>() {
+        mat<T, N, N> a;
+        mat<T, N, 7> rhs;
+        vec<T, N> b;
+        for (std::size_t i = 0; i < N; ++i) {
+            a(i, i) = T(i + 2) / T(17);
+            b[i] = T(i) - T(4);
+            for (std::size_t j = 0; j < 7; ++j)
+                rhs(i, j) = b[i] - T(j);
+        }
+        const auto compare = [&] {
+            const auto lu = factor_lu(a);
+            const auto x = solve(a, b);
+            const auto y = solve(a, rhs);
+            CHECK(lu && x && y);
+            const auto ref = lu->solve(b);
+            const auto refs = lu->solve(rhs);
+            CHECK(*x == ref && *y == refs);
+            for (std::size_t i = 0; i < N; ++i) {
+                CHECK(std::signbit((*x)[i]) == std::signbit(ref[i]));
+                for (std::size_t j = 0; j < 7; ++j)
+                    CHECK(std::signbit((*y)(i, j)) == std::signbit(refs(i, j)));
+            }
+        };
+        compare();
+        CHECK(!solve(a, b, T(1)) && !solve(a, rhs, T(1)));
+        CHECK(!solve(a, b, T(-1)) && !solve(a, rhs, std::numeric_limits<T>::quiet_NaN()));
+        a(3, 3) = std::numeric_limits<T>::denorm_min();
+        CHECK(!solve(a, b) && !solve(a, rhs));
+        b[3] = a(3, 3);
+        for (std::size_t j = 0; j < 7; ++j)
+            rhs(3, j) = T(j) * b[3];
+        compare();
+        b[4] = rhs(4, 0) = -T(0);
+        compare();
+        a(N - 2, 7) = T(0.5);
+        compare();
+        b[1] = rhs(1, 3) = std::numeric_limits<T>::infinity();
+        CHECK(!solve(a, b) && !solve(a, rhs));
+    };
+    check.template operator()<float, 32>();
+    check.template operator()<double, 65>();
+}
+
+CH_TEST(numeric_hotpath_large_diagonal_eigen) {
+    using M = mat<double, 64, 64>;
+    M a;
+    auto e = symmetric_eigen(a);
+    CHECK(e && e->converged && e->sweeps == 0 && e->vectors == M::identity());
+    for (std::size_t i = 0; i < 64; ++i)
+        a(i, i) = double((63 - i) % 11) - 3;
+    a(13, 19) = -0.0;
+    e = symmetric_eigen(a, 0.0, 0);
+    CHECK(e && e->converged && e->sweeps == 0);
+    CHECK(std::is_sorted(e->values.elements.begin(), e->values.elements.end()));
+    CHECK(transpose(e->vectors) * e->vectors == M::identity());
+    for (std::size_t j = 0; j < 64; ++j)
+        for (std::size_t i = 0; i < 64; ++i)
+            if (e->vectors(i, j) != 0)
+                CHECK(e->values[j] == (a(i, i) / 7.0) * 7.0);
+    CHECK(!symmetric_eigen(a, -1.0));
+    a(61, 62) = a(62, 61) = 0.125;
+    e = symmetric_eigen(a);
+    CHECK(e && e->converged && e->sweeps > 0);
+    NEAR(transpose(e->vectors) * e->vectors, M::identity(), 1e-12);
+    a(62, 61) = std::numeric_limits<double>::infinity();
+    CHECK(!symmetric_eigen(a));
+    a(62, 61) = 0.125;
+    a(4, 4) = std::numeric_limits<double>::quiet_NaN();
+    CHECK(!symmetric_eigen(a));
+    a(61, 62) = a(62, 61) = 0.0;
+    CHECK(!symmetric_eigen(a));
 }

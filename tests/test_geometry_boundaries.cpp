@@ -513,3 +513,87 @@ CH_TEST(geometry_sparse_box_batches_match_scalar) {
     check.template operator()<float>();
     check.template operator()<double>();
 }
+
+CH_TEST(geometry_wide_box_expansion_and_aliasing) {
+    using V = vec<double, 194>;
+    using Box = aabb<double, 194>;
+    Box box;
+    CHECK(box.extent() == V{});
+    box.expand(V{-1});
+    box.expand(V{2});
+    box.expand(box.upper);
+    box.expand(box);
+    CHECK(box.extent() == V{3});
+    const Box touching{V{2}, V{4}};
+    CHECK(overlaps(box, touching));
+    box.expand(touching);
+    CHECK(box.upper == V{4});
+    Box invalid{V{-3}, V{5}};
+    invalid.lower[193] = boundary::nan;
+    box.expand(invalid);
+    CHECK(box.lower == V{-1} && box.upper == V{4});
+    V point;
+    point[193] = -6;
+    point[192] = 8;
+    box.expand(point);
+    CHECK(box.extent()[193] == 10 && box.extent()[192] == 9);
+    box.expand(box.lower);
+    CHECK(box.contains(point));
+}
+
+CH_TEST(geometry_wide_ray_owns_source_and_handles_tiny_direction) {
+    using V = vec<double, 193>;
+    using Prepared = prepared_ray<double, 193>;
+    ray<double, 193> r;
+    CHECK(!Prepared::create(r));
+    r.direction[192] = boundary::tiny;
+    const auto cached = Prepared::create(r);
+    CHECK(cached);
+    V end;
+    end[192] = 2 * boundary::tiny;
+    CHECK(r.at(2) == end);
+    r.direction[192] = boundary::inf;
+    CHECK(!Prepared::create(r));
+    CHECK(cached->source().at(2) == end);
+    const auto hit = cached->intersect({end, end});
+    CHECK(hit && hit->enter == 2 && hit->exit == 2);
+}
+
+CH_TEST(geometry_wide_segment_and_sphere_scaled_differences) {
+    using V = vec<double, 128>;
+    using Ball = sphere<double, 128>;
+    using Line = segment<double, 128>;
+    const double m = boundary::maximum;
+    V a, b, q;
+    a[127] = -m;
+    b[127] = m;
+    CHECK(closest_point(Line{a, b}, q) == q);
+    CHECK(closest_point(Line{a, a}, b) == a);
+    CHECK(overlaps(Ball{a, m}, Ball{b, m}));
+    CHECK(!overlaps(Ball{a, m}, Ball{b, 0}));
+    const auto hit = intersect(ray<double, 128>{a, b}, Ball{b, m});
+    CHECK(hit && hit->enter == 1 && hit->exit == 3);
+    b[127] = boundary::tiny;
+    q[0] = m;
+    CHECK(closest_point(Line{V{}, b}, q) == V{});
+    q[127] = 1;
+    CHECK(closest_point(Line{V{}, b}, q) == b);
+}
+
+CH_TEST(geometry_wide_sphere_closed_intervals) {
+    using Ball = sphere<float, 256>;
+    ray<float, 256> r;
+    r.direction[255] = -2;
+    const auto origin = intersect(r, Ball{});
+    CHECK(origin && origin->enter == 0 && origin->exit == 0);
+    CHECK(!intersect(r, Ball{}, 1.0f));
+    r.origin[255] = 4;
+    r.origin[16] = 1;
+    const Ball unit{{}, 1};
+    const auto tangent = intersect(r, unit, 2.0f, 2.0f);
+    CHECK(tangent && tangent->enter == 2 && tangent->exit == 2);
+    CHECK(!intersect(r, unit, 0.0f, std::nextafter(2.0f, 0.0f)));
+    r.origin[16] = 0;
+    const auto clipped = intersect(r, unit, 2.0f, 2.25f);
+    CHECK(clipped && clipped->enter == 2 && clipped->exit == 2.25f);
+}

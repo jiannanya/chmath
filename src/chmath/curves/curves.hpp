@@ -535,10 +535,166 @@ template <floating T, std::size_t N, std::size_t Degree>
         }
     return work[Degree];
 }
+
+// The regular reduction already vectorizes well for moderate working sets.
+// Tile wide points when it would otherwise copy long vectors at every step
+// or revisit a workspace larger than the data cache.
+template <floating T, std::size_t N, std::size_t Degree>
+inline constexpr bool tiled_spline =
+    Degree >= 2 && wide_curve<T, N> && (std::same_as<T, float> || std::same_as<T, double>) &&
+    (!fast_de_boor_reduction<T, Degree> ||
+     (N >= 16384 / sizeof(T) && (Degree + 1) * N >= 196608 / sizeof(T)));
+
+// All coordinates share the same triangular sequence of de Boor factors.
+// Reduce the homogeneous weight once, independently of the coordinate tiles.
+template <bool Rational, floating T, std::size_t N, std::size_t Degree, class Load>
+[[nodiscard]] inline std::optional<vec<T, N>>
+spline_tiles(Load load, std::span<const T> knots, std::size_t span, T u,
+             std::span<const T> weights = {}) noexcept {
+    constexpr std::size_t width = 32;
+    static_assert(N >= width && Degree >= 2);
+    std::optional<vec<T, N>> result;
+    auto &value = result.emplace();
+    T scale{};
+    if constexpr (Rational)
+        for (std::size_t j = 0; j <= Degree; ++j)
+            scale = std::max(scale, weights[span - Degree + j]);
+    if (u == knots[span + Degree]) {
+        load(span, 0, value.data(), N);
+        if constexpr (Rational) {
+            const T w = weights[span] / scale;
+            if (w <= T(0)) {
+                result.reset();
+                return result;
+            }
+            for (std::size_t k = 0; k < N; ++k)
+                value[k] = (value[k] * w) / w;
+        }
+        if (!is_finite(value))
+            result.reset();
+        return result;
+    }
+    std::array<T, Degree * (Degree + 1) / 2> alpha;
+    std::size_t count = 0;
+    for (std::size_t r = 1; r <= Degree; ++r)
+        for (std::size_t j = Degree; j >= r; --j) {
+            const std::size_t i = span - Degree + j;
+            const T hi = knots[i + Degree - r + 1], lo = knots[i];
+            const T d = hi - lo;
+            alpha[count++] = d <= std::numeric_limits<T>::max()
+                                 ? (u - lo) / d
+                                 : (u / T(2) - lo / T(2)) / (hi / T(2) - lo / T(2));
+        }
+
+    std::array<T, Degree + 1> normalized;
+    T weight{};
+    if constexpr (Rational) {
+        for (std::size_t j = 0; j <= Degree; ++j)
+            normalized[j] = weights[span - Degree + j] / scale;
+        auto temp = normalized;
+        std::size_t index = 0;
+        for (std::size_t r = 1; r <= Degree; ++r)
+            for (std::size_t j = Degree; j >= r; --j)
+                temp[j] = lerp_finite(temp[j - 1], temp[j], alpha[index++]);
+        weight = temp[Degree];
+        if (weight <= T(0)) {
+            result.reset();
+            return result;
+        }
+    }
+
+    for (std::size_t base = 0; base < N; base += width) {
+        // Overlap the final tile so every load and store stays in bounds.
+        const auto offset = std::min(base, N - width);
+        std::array<std::array<T, width>, Degree + 1> work;
+        unsigned bounded = 1;
+        for (std::size_t j = 0; j <= Degree; ++j) {
+            load(span - Degree + j, offset, work[j].data(), width);
+            for (std::size_t k = 0; k < width; ++k) {
+                T &v = work[j][k];
+                bounded &= static_cast<unsigned>(std::abs(v) <= std::numeric_limits<T>::max() / T(4));
+                if constexpr (Rational)
+                    v *= normalized[j];
+            }
+        }
+        std::size_t index = 0;
+        if (bounded) {
+            for (std::size_t r = 1; r <= Degree; ++r)
+                for (std::size_t j = Degree; j >= r; --j) {
+                    const T t = alpha[index++];
+                    if (t == T(1))
+                        continue;
+                    for (std::size_t k = 0; k < width; ++k) {
+                        const T a = work[j - 1][k];
+                        work[j][k] = a + t * (work[j][k] - a);
+                    }
+                }
+        } else {
+            for (std::size_t r = 1; r <= Degree; ++r)
+                for (std::size_t j = Degree; j >= r; --j) {
+                    const T t = alpha[index++];
+                    for (std::size_t k = 0; k < width; ++k)
+                        work[j][k] = lerp_finite(work[j - 1][k], work[j][k], t);
+                }
+        }
+        for (std::size_t k = 0; k < width; ++k)
+            value[offset + k] = Rational ? work[Degree][k] / weight : work[Degree][k];
+    }
+    if (!is_finite(value))
+        result.reset();
+    return result;
+}
+
+// A nonfinite slope in any coordinate triggers rescaling of the whole row.
+// Decide once per row so overlapping tiles agree with the full-vector path.
+template <floating T, std::size_t N, std::size_t Degree>
+[[nodiscard]] inline std::optional<vec<T, N>>
+spline_derivative_tiles(std::span<const vec<T, N>> control, std::span<const T> knots,
+                        std::size_t span, T u) noexcept {
+    std::array<T, Degree> factors;
+    std::array<bool, Degree> rescale;
+    const auto first = span - Degree;
+    // The reduced spline uses only its last row at a clamped right endpoint.
+    const std::size_t start = u == knots[span + Degree - 1] ? Degree - 1 : 0;
+    for (std::size_t j = start; j < Degree; ++j) {
+        const auto i = first + j;
+        // Every such interval contains the nonempty span, hence d > 0.
+        const T lo = knots[i + 1], hi = knots[i + Degree + 1], d = hi - lo;
+        const T factor = is_finite(d) ? T(Degree) / d
+                                      : (T(Degree) / (hi / T(2) - lo / T(2))) / T(2);
+        factors[j] = factor;
+        unsigned valid = 1;
+        for (std::size_t k = 0; k < N; ++k)
+            valid &= static_cast<unsigned>(is_finite((control[i + 1][k] - control[i][k]) * factor));
+        rescale[j] = !valid;
+    }
+    auto load = [&](std::size_t i, std::size_t offset, T *dst, std::size_t count) {
+        const auto j = i - first;
+        const auto *a = control[i].data() + offset;
+        const auto *b = control[i + 1].data() + offset;
+        if (!rescale[j]) {
+            for (std::size_t k = 0; k < count; ++k)
+                dst[k] = (b[k] - a[k]) * factors[j];
+            return;
+        }
+        const T lo = knots[i + 1], hi = knots[i + Degree + 1], d = hi - lo;
+        for (std::size_t k = 0; k < count; ++k) {
+            if (!is_finite(d))
+                dst[k] = multiply_divide(b[k] / T(2) - a[k] / T(2), T(Degree), hi / T(2) - lo / T(2));
+            else if (!is_finite(b[k] - a[k]))
+                dst[k] = multiply_divide(b[k] / T(2) - a[k] / T(2), T(2 * Degree), d);
+            else
+                dst[k] = multiply_divide(b[k] - a[k], T(Degree), d);
+        }
+    };
+    return spline_tiles<false, T, N, Degree - 1>(load, knots.subspan(1, knots.size() - 2),
+                                                span - 1, u);
+}
 } // namespace detail
 
 // Non-owning validated view. Control and knot arrays must remain alive and unchanged.
-// Degree is compile-time bounded; evaluation uses O(Degree*N) stack space, O(Degree^2*N) work.
+// At most O(Degree*N) scratch space and O(Degree^2*N) work. Tiled evaluations
+// use O(Degree^2 + Degree*32) scratch space, independent of the point dimension.
 template <floating T, std::size_t N, std::size_t Degree>
     requires(Degree <= 32)
 class bspline_view {
@@ -575,6 +731,11 @@ class bspline_view {
         const auto span = detail::knot_span<T, Degree>(knots_, control_.size(), u);
         if constexpr (Degree == 0 && std::same_as<T, float>)
             return control_[span];
+        if constexpr (detail::tiled_spline<T, N, Degree>)
+            return detail::spline_tiles<false, T, N, Degree>(
+                [&](std::size_t i, std::size_t k, T *dst, std::size_t count) {
+                    std::copy_n(control_[i].data() + k, count, dst);
+                }, knots_, span, u);
         std::array<vec<T, N>, Degree + 1> work;
         for (std::size_t j = 0; j <= Degree; ++j)
             work[j] = control_[span - Degree + j];
@@ -589,6 +750,8 @@ class bspline_view {
         if (!is_finite(u) || u < domain_min() || u > domain_max())
             return std::nullopt;
         const auto span = detail::knot_span<T, Degree>(knots_, control_.size(), u);
+        if constexpr (detail::tiled_spline<T, N, Degree - 1>)
+            return detail::spline_derivative_tiles<T, N, Degree>(control_, knots_, span, u);
         std::array<vec<T, N>, Degree> work;
         for (std::size_t j = 0; j < Degree; ++j) {
             const std::size_t i = span - Degree + j;
@@ -665,6 +828,11 @@ class nurbs_view {
         // For one active control point, its validated positive weight cancels.
         if constexpr (Degree == 0 && std::same_as<T, float>)
             return control_[span];
+        if constexpr (detail::tiled_spline<T, N, Degree>)
+            return detail::spline_tiles<true, T, N, Degree>(
+                [&](std::size_t i, std::size_t k, T *dst, std::size_t count) {
+                    std::copy_n(control_[i].data() + k, count, dst);
+                }, knots_, span, u, weights_);
         std::array<vec<T, N + 1>, Degree + 1> work;
         T scale{};
         for (std::size_t j = 0; j <= Degree; ++j)

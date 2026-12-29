@@ -343,3 +343,63 @@ CH_TEST(wide_cubic_polynomial_and_tangents) {
     q[2][192] = std::numeric_limits<double>::quiet_NaN();
     CHECK(!P::from_bezier(b));
 }
+
+CH_TEST(wide_splines_repeated_knots_and_tail) {
+    const auto check = []<class T, std::size_t N>() {
+        constexpr std::array<T, 11> knots{0, 0, 0, 0, 1, 1, 2, 3, 3, 3, 3};
+        constexpr std::array<T, 7> weights{1, 2, 3, 5, 7, 1, 4};
+        std::array<vec<T, N>, 7> points;
+        for (auto &p : points)
+            for (T &x : p.elements)
+                x = test::sample<T>();
+        points.back()[N - 1] = -T(0);
+        const auto b = bspline_view<T, N, 3>::create(points, knots);
+        const auto h = nurbs_view<T, N, 3>::create(points, weights, knots);
+        CHECK(b && h);
+        CHECK(!b->evaluate(T(-1)) && !h->evaluate(T(4)));
+        for (T u : {T(0), T(0.25), T(1), T(1.75), std::nextafter(T(3), T(0)), T(3)}) {
+            const auto v = b->evaluate(u);
+            const auto d = b->derivative(u);
+            const auto r = h->evaluate(u);
+            CHECK(v && d && r);
+            for (std::size_t k = 0; k < N; ++k) {
+                std::array<vec<T, 1>, 7> column;
+                for (std::size_t j = 0; j < points.size(); ++j)
+                    column[j][0] = points[j][k];
+                const auto s = bspline_view<T, 1, 3>::create(column, knots);
+                const auto n = nurbs_view<T, 1, 3>::create(column, weights, knots);
+                CHECK(s && n);
+                NEAR((*v)[k], (*s->evaluate(u))[0], epsilon<T>);
+                NEAR((*d)[k], (*s->derivative(u))[0], epsilon<T>);
+                NEAR((*r)[k], (*n->evaluate(u))[0], epsilon<T>);
+            }
+        }
+        CHECK(std::signbit((*b->evaluate(T(3)))[N - 1]));
+        CHECK(std::signbit((*h->evaluate(T(3)))[N - 1]));
+    };
+    check.template operator()<float, 385>();
+    check.template operator()<double, 193>();
+}
+
+CH_TEST(wide_splines_extreme_controls_and_weights) {
+    constexpr double max = std::numeric_limits<double>::max();
+    constexpr std::array<double, 8> knots{-max, -max, -max, -max, max, max, max, max};
+    std::array<vec<double, 193>, 4> points;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        points[i][0] = i % 2 ? max : -max;
+        points[i][192] = i % 2 ? max / 2 : -max / 2;
+    }
+    const auto b = bspline_view<double, 193, 3>::create(points, knots);
+    CHECK(b);
+    const auto mid = b->evaluate(0);
+    const auto start = b->derivative(-max);
+    const auto end = b->derivative(max);
+    CHECK(mid && start && end);
+    CHECK((*mid)[0] == 0 && (*mid)[192] == 0);
+    NEAR((*start)[0], 3.0, 1e-12);
+    NEAR((*end)[192], 1.5, 1e-12);
+    const std::array<double, 4> weights{max, max, max, std::numeric_limits<double>::denorm_min()};
+    const auto h = nurbs_view<double, 193, 3>::create(points, weights, knots);
+    CHECK(h && h->evaluate(0));
+    CHECK(!h->evaluate(max));
+}

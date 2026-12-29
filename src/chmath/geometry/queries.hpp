@@ -27,6 +27,18 @@ template <floating T, std::size_t N = 3> class prepared_ray {
 
   public:
     [[nodiscard]] static std::optional<prepared_ray> create(const ray<T, N> &r) noexcept {
+        if constexpr (N >= 128) {
+            // Construct the cached ray in the optional's storage. A converting
+            // factory keeps the validating constructor private and avoids a
+            // second full-size prepared_ray on the stack.
+            struct factory {
+                const ray<T, N> &source;
+                operator prepared_ray() const noexcept { return prepared_ray(source); }
+            };
+            if (!r.valid())
+                return std::nullopt;
+            return std::optional<prepared_ray>{factory{r}};
+        }
         return r.valid() ? std::optional<prepared_ray>{prepared_ray(r)} : std::nullopt;
     }
     [[nodiscard]] const ray<T, N> &source() const noexcept { return ray_; }

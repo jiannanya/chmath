@@ -27,6 +27,52 @@ template <floating T>
         return product / direction;
     return scale_product_quotient(root, spatial, direction);
 }
+
+template <floating T, std::size_t N>
+[[nodiscard]] inline std::optional<ray_interval<T>>
+intersect_wide_sphere(const ray<T, N> &r, const sphere<T, N> &s, T t_min, T t_max) noexcept {
+    // Generate scaled coordinates on demand. The three coefficients
+    // are independent reductions, each in the original dot-product order.
+    const auto delta = [&](std::size_t i) { return r.origin[i] - s.center[i]; };
+    T spatial = std::max(s.radius, detail::maximum_magnitude<T, N>(delta));
+    const bool rescale = !is_finite(spatial);
+    if (rescale)
+        spatial = std::max(s.radius, detail::maximum_magnitude<T, N>([&](std::size_t i) {
+            return std::max(std::abs(r.origin[i]), std::abs(s.center[i]));
+        }));
+    if (spatial == T(0)) {
+        if (t_min <= T(0) && t_max >= T(0))
+            return ray_interval<T>{T(0), T(0)};
+        return std::nullopt;
+    }
+    const T ds = detail::maximum_magnitude<T, N>([&](std::size_t i) { return r.direction[i]; });
+    T dd{}, od{}, oo{};
+    const auto accumulate = [&](auto offset) {
+        for (std::size_t i = 0; i < N; ++i) {
+            const T d = r.direction[i] / ds, o = offset(i);
+            dd += d * d;
+            od += o * d;
+            oo += o * o;
+        }
+    };
+    if (rescale)
+        accumulate([&](std::size_t i) { return r.origin[i] / spatial - s.center[i] / spatial; });
+    else
+        accumulate([&](std::size_t i) { return delta(i) / spatial; });
+    const T radius = s.radius / spatial;
+    const auto roots = detail::solve_quadratic_impl<false>(dd, T(2) * od, oo - radius * radius);
+    // Keep clipping local. Outlining it also changes the hot small-vector
+    // implementation, including its stack usage on Clang.
+    if (!roots || roots->count == 0)
+        return std::nullopt;
+    const T a = detail::unscale_sphere_root(roots->values[0], spatial, ds),
+            b = detail::unscale_sphere_root(roots->values[roots->count - 1], spatial, ds);
+    t_min = std::max(t_min, a);
+    t_max = std::min(t_max, b);
+    if (t_min > t_max || !is_finite(t_min))
+        return std::nullopt;
+    return ray_interval<T>{t_min, t_max};
+}
 } // namespace detail
 // Closed intervals: touching counts as a hit. Direction need not be normalized.
 template <floating T, std::size_t N>
@@ -60,6 +106,10 @@ intersect(const ray<T, N> &r, const sphere<T, N> &s, T t_min = T(0),
           T t_max = std::numeric_limits<T>::infinity()) noexcept {
     if (!r.valid() || !s.valid() || !detail::valid_interval(t_min, t_max))
         return std::nullopt;
+    // Leave partial vector blocks on the original dot-product path to retain
+    // the compiler's contraction order for scalar tails.
+    if constexpr (N >= 128 && N % 16 == 0)
+        return detail::intersect_wide_sphere(r, s, t_min, t_max);
     auto oc = r.origin - s.center;
     T spatial = s.radius, ds{};
     const bool scaled_difference = !is_finite(oc);

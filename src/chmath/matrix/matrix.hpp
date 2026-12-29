@@ -376,13 +376,17 @@ template <floating T, std::size_t N> struct lu_diagonal {
 
 // A null right-hand side denotes the identity. Inverse and solve can share
 // substitution without constructing or copying a second square matrix.
-template <floating T, std::size_t N, std::size_t M>
+// An upper triangular solve uses the identity permutation without storing it.
+template <bool Upper = false, floating T, std::size_t N, std::size_t M>
 constexpr void solve_columns(const mat<T, N, N> &factors,
-                             const std::array<std::size_t, N> &permutation,
+                             const std::array<std::size_t, Upper ? 0 : N> &permutation,
                              mat<T, N, M> &x, const mat<T, N, M> *rhs = nullptr) noexcept {
     const lu_diagonal<T, N> diagonal{factors};
     const auto b = [&](std::size_t i, std::size_t col) {
-        return rhs ? (*rhs)(permutation[i], col) : T(permutation[i] == col);
+        if constexpr (Upper)
+            return rhs ? (*rhs)(i, col) : T(i == col);
+        else
+            return rhs ? (*rhs)(permutation[i], col) : T(permutation[i] == col);
     };
 
     // Process up to four columns together to reuse the triangular entries.
@@ -394,8 +398,9 @@ constexpr void solve_columns(const mat<T, N, N> &factors,
                 for (std::size_t i = 0; i < N; ++i)
                     block[k * N + i] = b(i, col + k);
 
-            std::size_t first = 0;
-            if constexpr (N >= 32) {
+            // With a verified upper triangle, L is the identity.
+            std::size_t first = Upper ? N : 0;
+            if constexpr (!Upper && N >= 32) {
                 bool leading_zeros = false;
                 for (std::size_t k = 0; k < width; ++k)
                     leading_zeros |= block[k * N] == T(0);
@@ -428,7 +433,12 @@ constexpr void solve_columns(const mat<T, N, N> &factors,
                     for (std::size_t k = 0; k < width; ++k)
                         block[k * N + i] -= factors(i, j) * values[k];
             }
-            for (std::size_t j = N; j-- > 0;) {
+            // The inverse of an upper triangular matrix is upper triangular.
+            std::size_t end = N;
+            if constexpr (Upper)
+                if (!rhs)
+                    end = col + width;
+            for (std::size_t j = end; j-- > 0;) {
                 std::array<T, width> values;
                 for (std::size_t k = 0; k < width; ++k) {
                     T &v = block[k * N + j];
@@ -597,6 +607,68 @@ template <floating T, std::size_t N>
     for (std::size_t i = 0; i < N; ++i)
         if (!(a(i, i) > T(0)) || !is_finite(a(i, i)))
             return false;
+    return true;
+}
+
+// Keeping vector solve and inverse dispatch compact on x86 avoids a
+// separate stack frame on the dense path. The LU shortcut still applies.
+#if defined(__x86_64__) || defined(_M_X64)
+inline constexpr bool direct_upper = false;
+#else
+inline constexpr bool direct_upper = true;
+#endif
+
+// With positive pivots and only positive zeros below the diagonal,
+// elimination leaves a finite upper triangle unchanged. Reject negative
+// zeros above the diagonal too, since a zero update can change their sign.
+template <floating T, std::size_t N>
+#if defined(__clang__) && __has_cpp_attribute(clang::noinline)
+[[clang::noinline]]
+#endif
+[[nodiscard]] inline bool upper_pivots(const mat<T, N, N> &a, T tolerance) noexcept {
+    if (a(1, 0) != T(0) || a(N - 1, N - 2) != T(0) || a(N - 1, 0) != T(0) ||
+        !(a(0, 0) > T(0)) || !is_finite(tolerance) || tolerance < T(0))
+        return false;
+    using bits = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+    // Reject lower bands and Hessenberg matrices before scanning the
+    // full triangle, even when the first subdiagonal entry is zero.
+    for (std::size_t i = 1; i < N; ++i)
+        if (std::bit_cast<bits>(a(i, i - 1)))
+            return false;
+    for (std::size_t j = 0; j + 1 < N; ++j) {
+        bits nonzero = 0;
+        for (std::size_t i = j + 2; i < N; ++i)
+            nonzero |= std::bit_cast<bits>(a(i, j));
+        if (nonzero)
+            return false;
+    }
+    // Keep only a block of row maxima. Match the scaled pivot test below,
+    // including division when the reciprocal of the row scale overflows.
+    constexpr std::size_t width = 8;
+    for (std::size_t start = 0; start < N; start += width) {
+        const std::size_t rows = std::min(width, N - start);
+        std::array<T, width> scales{};
+        unsigned valid = 1;
+        for (std::size_t j = start; j < N; ++j) {
+            for (std::size_t k = 0; k < rows; ++k) {
+                const T value = a(start + k, j);
+                valid &= static_cast<unsigned>(is_finite(value));
+                valid &= static_cast<unsigned>(std::bit_cast<bits>(value) !=
+                                               std::bit_cast<bits>(-T(0)));
+                scales[k] = std::max(scales[k], std::abs(value));
+            }
+        }
+        if (!valid)
+            return false;
+        for (std::size_t k = 0; k < rows; ++k) {
+            const T pivot = a(start + k, start + k);
+            if (!(pivot > T(0)))
+                return false;
+            const T reciprocal = T(1) / scales[k];
+            if ((is_finite(reciprocal) ? pivot * reciprocal : pivot / scales[k]) <= tolerance)
+                return false;
+        }
+    }
     return true;
 }
 
@@ -875,14 +947,70 @@ factor_lu(const mat<T, N, N> &a, T tolerance = epsilon<T>) noexcept {
     if constexpr (detail::check_diagonal<T, N>) {
         if (!std::is_constant_evaluated() && detail::positive_diagonal(a))
             return detail::diagonal_lu(a, tolerance);
+        if constexpr (N >= 96)
+            if (!std::is_constant_evaluated() && detail::upper_pivots(a, tolerance))
+                return detail::diagonal_lu(a, T(0));
     }
     return detail::factor_lu_scaled(a, tolerance, T(0));
 }
+
+namespace detail {
+// Subtracting a zero product can flip a negative zero in the RHS.
+// Preserve the original substitution order for these uncommon inputs.
+template <floating T, class Rhs>
+[[nodiscard]] inline bool has_negative_zero(const Rhs &b) noexcept {
+    using bits = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+    for (T value : b.elements)
+        if (std::bit_cast<bits>(value) == std::bit_cast<bits>(-T(0)))
+            return true;
+    return false;
+}
+
 template <floating T, std::size_t N>
-[[nodiscard]] constexpr std::optional<vec<T, N>> solve(const mat<T, N, N> &a, const vec<T, N> &b,
-                                                       T tolerance = epsilon<T>) noexcept {
-    if (!is_finite(b))
-        return std::nullopt;
+#if defined(__clang__) && __has_cpp_attribute(clang::noinline)
+[[clang::noinline]]
+#endif
+[[nodiscard]] inline std::optional<vec<T, N>>
+solve_diagonal(const mat<T, N, N> &a, const vec<T, N> &b, T tolerance) noexcept {
+    std::optional<vec<T, N>> result;
+    if (diagonal_pivots(a, tolerance)) {
+        auto &x = result.emplace();
+        for (std::size_t i = 0; i < N; ++i)
+            x[i] = b[i] / a(i, i);
+        if (!is_finite(x))
+            result.reset();
+    }
+    return result;
+}
+
+template <floating T, std::size_t N, std::size_t M>
+[[nodiscard]] inline std::optional<mat<T, N, M>>
+solve_diagonal(const mat<T, N, N> &a, const mat<T, N, M> &b, T tolerance) noexcept {
+    std::optional<mat<T, N, M>> result;
+    if (is_finite(tolerance) && tolerance >= T(0)) {
+        auto &x = result.emplace();
+        for (std::size_t i = 0; i < N; ++i) {
+            // Match scaled pivot validation and the reciprocal rounding of
+            // solve_columns, reusing each reciprocal before moving to the next row.
+            const T pivot = a(i, i);
+            const T reciprocal = T(1) / pivot;
+            if ((is_finite(reciprocal) ? pivot * reciprocal : T(1)) <= tolerance) {
+                result.reset();
+                return result;
+            }
+            const bool multiply = is_finite(reciprocal) && reciprocal != T(0);
+            for (std::size_t j = 0; j < M; ++j)
+                x(i, j) = multiply ? b(i, j) * reciprocal : b(i, j) / pivot;
+        }
+        if (!is_finite(x))
+            result.reset();
+    }
+    return result;
+}
+
+template <floating T, std::size_t N>
+[[nodiscard]] constexpr std::optional<vec<T, N>>
+solve_general(const mat<T, N, N> &a, const vec<T, N> &b, T tolerance) noexcept {
     const auto lu = factor_lu(a, tolerance);
     if (!lu)
         return std::nullopt;
@@ -890,6 +1018,110 @@ template <floating T, std::size_t N>
     if (!is_finite(x))
         return std::nullopt;
     return x;
+}
+template <floating T, std::size_t N, std::size_t M>
+[[nodiscard]] constexpr std::optional<mat<T, N, M>>
+solve_general(const mat<T, N, N> &a, const mat<T, N, M> &b, T tolerance) noexcept {
+    std::optional<mat<T, N, M>> result;
+    const auto lu = factor_lu(a, tolerance);
+    if (!lu)
+        return result;
+    if constexpr (N < 16)
+        result.emplace(lu->solve(b));
+    else
+        detail::solve_columns(lu->factors, lu->permutation, result.emplace(), &b);
+    if (!is_finite(*result))
+        result.reset();
+    return result;
+}
+
+template <floating T, std::size_t N>
+#if defined(__clang__) && __has_cpp_attribute(clang::noinline)
+[[clang::noinline]]
+#endif
+[[nodiscard]] inline std::optional<vec<T, N>>
+solve_upper(const mat<T, N, N> &a, const vec<T, N> &b) noexcept {
+    std::optional<vec<T, N>> result{b};
+    auto &x = *result;
+    for (std::size_t j = N; j-- > 0;) {
+        x[j] /= a(j, j);
+        const T value = x[j];
+        for (std::size_t i = 0; i < j; ++i)
+            x[i] -= a(i, j) * value;
+    }
+    if (!is_finite(x)) {
+        // Retry in row order if a column update overflowed before cancellation.
+        for (std::size_t i = N; i-- > 0;) {
+            x[i] = b[i];
+            for (std::size_t j = i + 1; j < N; ++j)
+                x[i] -= a(i, j) * x[j];
+            x[i] /= a(i, i);
+        }
+        if (!is_finite(x))
+            result.reset();
+    }
+    return result;
+}
+
+template <floating T, std::size_t N, std::size_t M>
+#if defined(__clang__) && __has_cpp_attribute(clang::noinline)
+[[clang::noinline]]
+#endif
+[[nodiscard]] inline std::optional<mat<T, N, M>>
+solve_upper(const mat<T, N, N> &a, const mat<T, N, M> *b = nullptr) noexcept {
+    std::optional<mat<T, N, M>> result;
+    solve_columns<true>(a, {}, result.emplace(), b);
+    if (!is_finite(*result))
+        result.reset();
+    return result;
+}
+} // namespace detail
+
+// Keep the LU workspace in a separate call only for large systems with a
+// diagonal shortcut. Inline the helper for smaller systems as in a direct solve.
+template <floating T, std::size_t N>
+[[nodiscard]] constexpr std::optional<vec<T, N>> solve(const mat<T, N, N> &a, const vec<T, N> &b,
+                                                       T tolerance = epsilon<T>) noexcept {
+    if (!is_finite(b))
+        return std::nullopt;
+    if constexpr (detail::check_diagonal<T, N> && N >= 64) {
+        if (!std::is_constant_evaluated() && detail::positive_diagonal(a) &&
+            !detail::has_negative_zero<T>(b))
+            return detail::solve_diagonal(a, b, tolerance);
+        if constexpr (N >= 96 && detail::direct_upper)
+            if (!std::is_constant_evaluated() && detail::upper_pivots(a, tolerance) &&
+                !detail::has_negative_zero<T>(b))
+                return detail::solve_upper(a, b);
+#if defined(__clang__) && __has_cpp_attribute(clang::noinline)
+        [[clang::noinline]] return detail::solve_general(a, b, tolerance);
+#endif
+    }
+#if defined(__clang__) && __has_cpp_attribute(clang::always_inline)
+    [[clang::always_inline]]
+#endif
+    return detail::solve_general(a, b, tolerance);
+}
+template <floating T, std::size_t N, std::size_t M>
+[[nodiscard]] constexpr std::optional<mat<T, N, M>>
+solve(const mat<T, N, N> &a, const mat<T, N, M> &b, T tolerance = epsilon<T>) noexcept {
+    if (!is_finite(b))
+        return std::nullopt;
+    if constexpr (detail::check_diagonal<T, N>) {
+        if (!std::is_constant_evaluated() && detail::positive_diagonal(a) &&
+            !detail::has_negative_zero<T>(b))
+            return detail::solve_diagonal(a, b, tolerance);
+        if constexpr (N >= 96)
+            if (!std::is_constant_evaluated() && detail::upper_pivots(a, tolerance) &&
+                !detail::has_negative_zero<T>(b))
+                return detail::solve_upper(a, &b);
+#if defined(__clang__) && __has_cpp_attribute(clang::noinline)
+        [[clang::noinline]] return detail::solve_general(a, b, tolerance);
+#endif
+    }
+#if defined(__clang__) && __has_cpp_attribute(clang::always_inline)
+    [[clang::always_inline]]
+#endif
+    return detail::solve_general(a, b, tolerance);
 }
 namespace detail {
 template <floating T, std::size_t N>
@@ -934,6 +1166,9 @@ template <floating T, std::size_t N>
     if constexpr (detail::check_diagonal<T, N>) {
         if (!std::is_constant_evaluated() && detail::positive_diagonal(a))
             return detail::diagonal_inverse(a, tolerance);
+        if constexpr (N >= 96 && detail::direct_upper)
+            if (!std::is_constant_evaluated() && detail::upper_pivots(a, tolerance))
+                return detail::solve_upper<T, N, N>(a);
     }
     // On ARM Clang, keep the LU workspace out of the diagonal path.
     // The x86 solver benefits from inlining into the caller.
@@ -944,23 +1179,6 @@ template <floating T, std::size_t N>
     }
 #endif
     return detail::inverse_general(a, tolerance);
-}
-template <floating T, std::size_t N, std::size_t M>
-[[nodiscard]] constexpr std::optional<mat<T, N, M>>
-solve(const mat<T, N, N> &a, const mat<T, N, M> &b, T tolerance = epsilon<T>) noexcept {
-    std::optional<mat<T, N, M>> result;
-    if (!is_finite(b))
-        return result;
-    const auto lu = factor_lu(a, tolerance);
-    if (!lu)
-        return result;
-    if constexpr (N < 16)
-        result.emplace(lu->solve(b));
-    else
-        detail::solve_columns(lu->factors, lu->permutation, result.emplace(), &b);
-    if (!is_finite(*result))
-        result.reset();
-    return result;
 }
 namespace detail {
 template <floating T, std::size_t N>
@@ -988,6 +1206,9 @@ template <floating T, std::size_t N>
     if constexpr (detail::check_diagonal<T, N>) {
         if (!std::is_constant_evaluated() && detail::positive_diagonal(a))
             return detail::diagonal_product(a, 1);
+        if constexpr (N >= 96)
+            if (!std::is_constant_evaluated() && detail::upper_pivots(a, T(0)))
+                return detail::diagonal_product(a, 1);
     }
     return detail::determinant_general(a);
 }

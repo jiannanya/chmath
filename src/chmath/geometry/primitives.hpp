@@ -5,9 +5,24 @@
 
 namespace chm {
 
+namespace detail {
+// Above this size, writing the result directly avoids full-size stack copies.
+inline constexpr std::size_t direct_geometry_bytes = 1536;
+} // namespace detail
+
 template <floating T, std::size_t N = 3> struct ray {
     vec<T, N> origin{}, direction{};
-    [[nodiscard]] constexpr vec<T, N> at(T t) const noexcept { return origin + direction * t; }
+    [[nodiscard]] constexpr vec<T, N> at(T t) const noexcept {
+        if constexpr (N >= detail::direct_geometry_bytes / sizeof(T)) {
+            vec<T, N> result;
+            for (std::size_t i = 0; i < N; ++i) {
+                const T step = direction[i] * t;
+                result[i] = origin[i] + step;
+            }
+            return result;
+        }
+        return origin + direction * t;
+    }
     [[nodiscard]] constexpr bool valid() const noexcept {
         if (!is_finite(origin) || !is_finite(direction))
             return false;
@@ -32,11 +47,25 @@ template <floating T, std::size_t N = 3> struct aabb {
         return !empty() && is_finite(lower) && is_finite(upper);
     }
     constexpr void expand(const vec<T, N> &p) noexcept {
+        if constexpr (N >= 128) {
+            for (std::size_t i = 0; i < N; ++i) {
+                lower[i] = std::min(lower[i], p[i]);
+                upper[i] = std::max(upper[i], p[i]);
+            }
+            return;
+        }
         lower = min(lower, p);
         upper = max(upper, p);
     }
     constexpr void expand(const aabb &b) noexcept {
         if (!b.empty()) {
+            if constexpr (N >= 128) {
+                for (std::size_t i = 0; i < N; ++i) {
+                    lower[i] = std::min(lower[i], b.lower[i]);
+                    upper[i] = std::max(upper[i], b.upper[i]);
+                }
+                return;
+            }
             lower = min(lower, b.lower);
             upper = max(upper, b.upper);
         }
@@ -48,6 +77,13 @@ template <floating T, std::size_t N = 3> struct aabb {
         return r;
     }
     [[nodiscard]] constexpr vec<T, N> extent() const noexcept {
+        if constexpr (N >= detail::direct_geometry_bytes / sizeof(T)) {
+            vec<T, N> result;
+            if (!empty())
+                for (std::size_t i = 0; i < N; ++i)
+                    result[i] = upper[i] - lower[i];
+            return result;
+        }
         return empty() ? vec<T, N>{} : upper - lower;
     }
     [[nodiscard]] constexpr bool contains(const vec<T, N> &p) const noexcept {
@@ -130,12 +166,13 @@ plane_from_points(const vec<T, 3> &a, const vec<T, 3> &b, const vec<T, 3> &c) no
     // cross product is not sufficient because a fused multiply-subtract leaves a
     // non-zero rounding residual for two identical unit vectors.
     const auto n0 = cross(*u, *v);
-    if (dot(n0, n0) <= epsilon<T>)
+    const T squared = dot(n0, n0);
+    if (squared <= epsilon<T>)
         return std::nullopt;
-    const auto n = try_normalize(n0);
-    if (!n)
-        return std::nullopt;
-    return make_plane(*n, -dot(*n, a));
+    // Unit inputs bound the cross product. The test above excludes
+    // subnormal squared lengths as well as degenerate triangles.
+    const auto n = n0 * (T(1) / std::sqrt(squared));
+    return make_plane(n, -dot(n, a));
 }
 template <floating T, std::size_t N>
 [[nodiscard]] constexpr bool overlaps(const aabb<T, N> &a, const aabb<T, N> &b) noexcept {
@@ -151,8 +188,75 @@ template <floating T, std::size_t N>
                                                 const vec<T, N> &p) noexcept {
     return clamp(p, box.lower, box.upper);
 }
+
+namespace detail {
+template <floating T, std::size_t N, class Component>
+[[nodiscard]] inline T maximum_magnitude(Component component) noexcept {
+    // Independent partial maxima use the same std::max order for NaNs as
+    // the scalar scale scans (the running maximum is the first argument).
+    constexpr std::size_t width = 8;
+    static_assert(N % width == 0);
+    std::array<T, width> maxima{};
+    for (std::size_t i = 0; i < N; i += width)
+        for (std::size_t k = 0; k < width; ++k)
+            maxima[k] = std::max(maxima[k], std::abs(component(i + k)));
+    T scale{};
+    for (T x : maxima)
+        scale = std::max(scale, x);
+    return scale;
+}
+
+template <floating T, std::size_t N, class Direction, class Offset>
+[[nodiscard]] inline T segment_parameter(Direction direction, Offset offset, T scale,
+                                         T query_scale) noexcept {
+    // The largest absolute offset detects overflow before the dot products.
+    // Accumulate both in component order without materializing scaled vectors.
+    const bool rescale = !is_finite(query_scale / scale);
+    const T divisor = rescale ? query_scale : scale;
+    T projection{}, squared{};
+    for (std::size_t i = 0; i < N; ++i) {
+        const T d = direction(i) / scale;
+        const T v = offset(i) / divisor;
+        projection += v * d;
+        squared += d * d;
+    }
+    const T ratio = projection / squared;
+    return rescale ? multiply_divide(ratio, query_scale, scale) : ratio;
+}
+
+template <floating T, std::size_t N>
+[[nodiscard]] inline vec<T, N> segment_closest(const segment<T, N> &s, const vec<T, N> &p) noexcept {
+    const auto direction = [&](std::size_t i) { return s.b[i] - s.a[i]; };
+    const auto offset = [&](std::size_t i) { return p[i] - s.a[i]; };
+    T scale = maximum_magnitude<T, N>(direction);
+    const T query_scale = maximum_magnitude<T, N>(offset);
+    T parameter;
+    if ((!is_finite(scale) || !is_finite(query_scale)) && is_finite(s.a) && is_finite(s.b) &&
+        is_finite(p)) {
+        // Subtract after scaling only if finite coordinates overflowed.
+        const T coord = maximum_magnitude<T, N>([&](std::size_t i) {
+            return std::max({std::abs(s.a[i]), std::abs(s.b[i]), std::abs(p[i])});
+        });
+        const auto d = [&](std::size_t i) { return s.b[i] / coord - s.a[i] / coord; };
+        const auto v = [&](std::size_t i) { return p[i] / coord - s.a[i] / coord; };
+        scale = maximum_magnitude<T, N>(d);
+        if (scale == T(0))
+            return s.a;
+        parameter = segment_parameter<T, N>(d, v, scale, maximum_magnitude<T, N>(v));
+    } else {
+        if (scale == T(0))
+            return s.a;
+        parameter = segment_parameter<T, N>(direction, offset, scale, query_scale);
+    }
+    return lerp(s.a, s.b, saturate(parameter));
+}
+} // namespace detail
 template <floating T, std::size_t N>
 [[nodiscard]] inline vec<T, N> closest_point(const segment<T, N> &s, const vec<T, N> &p) noexcept {
+    // Keep partial blocks on the original dot-product path to preserve
+    // the rounding of scalar tails when multiply-add contraction is enabled.
+    if constexpr (N >= 128 && N % 16 == 0)
+        return detail::segment_closest(s, p);
     auto d = s.b - s.a, v = p - s.a;
     if ((!is_finite(d) || !is_finite(v)) && is_finite(s.a) && is_finite(s.b) && is_finite(p)) {
         T coordinate_scale{};
@@ -191,6 +295,30 @@ template <floating T, std::size_t N>
 [[nodiscard]] inline bool overlaps(const sphere<T, N> &a, const sphere<T, N> &b) noexcept {
     if (!a.valid() || !b.valid())
         return false;
+    if constexpr (N >= 128 && N % 16 == 0) {
+        const T radii = a.radius + b.radius;
+        if (is_finite(radii)) {
+            const T d = distance(a.center, b.center);
+            if (is_finite(d))
+                return d <= radii;
+            // Only an overflowing component (not just the final norm)
+            // requires repeating the comparison in scaled coordinates.
+            const auto delta = [&](std::size_t i) { return a.center[i] - b.center[i]; };
+            if (is_finite(detail::maximum_magnitude<T, N>(delta)))
+                return false;
+        }
+        const T centers = detail::maximum_magnitude<T, N>([&](std::size_t i) {
+            return std::max(std::abs(a.center[i]), std::abs(b.center[i]));
+        });
+        const T scale = std::max({a.radius, b.radius, centers});
+        const auto value = [&](std::size_t i) { return a.center[i] / scale - b.center[i] / scale; };
+        T squared{};
+        for (std::size_t i = 0; i < N; ++i) {
+            const T x = value(i);
+            squared += x * x;
+        }
+        return detail::finish_length<T, N>(squared, value) <= a.radius / scale + b.radius / scale;
+    }
     const auto delta = a.center - b.center;
     const T radii = a.radius + b.radius;
     if (is_finite(delta) && is_finite(radii))
