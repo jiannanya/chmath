@@ -104,6 +104,7 @@ CH_TEST(iteration_lu_column_solves_double) {
     iteration_hotpaths::solves<double, 16, 3>();
     iteration_hotpaths::solves<double, 32, 8>();
     iteration_hotpaths::solves<double, 32, 17>();
+    iteration_hotpaths::solves<double, 65, 6>(2);
     iteration_hotpaths::solves<long double, 17, 3>();
 }
 CH_TEST(iteration_lu_overflow_order_fallback) {
@@ -143,6 +144,7 @@ CH_TEST(iteration_lu_overflow_order_fallback) {
     };
     check.template operator()<16>();
     check.template operator()<32>();
+    check.template operator()<67>();
     constexpr auto identity = factor_lu(mat<double, 17, 17>::identity());
     static_assert(identity->solve(mat<double, 17, 17>::identity()) == mat<double, 17, 17>::identity());
     static_assert(identity->solve(mat<double, 17, 4>{}) == mat<double, 17, 4>{});
@@ -186,6 +188,38 @@ CH_TEST(iteration_lu_overflow_order_fallback) {
     const auto solution = solve(lower, sparse);
     CHECK(solution && std::signbit((*solution)(1, 1)));
 }
+CH_TEST(iteration_lu_large_zero_columns) {
+    constexpr std::size_t n = 67;
+    constexpr auto lu = [] {
+        lu_factorization<double, n> lu;
+        for (std::size_t i = 0; i < n; ++i) {
+            lu.permutation[i] = (i + 7) % n;
+            lu.factors(i, i) = i % 2 ? 2 : -2;
+        }
+        lu.factors(0, 0) = -std::numeric_limits<double>::denorm_min();
+        lu.factors(0, n - 1) = 1;
+        return lu;
+    }();
+    static_assert(lu.solve(mat<double, n, 1>{}) == mat<double, n, 1>{});
+    mat<double, n, 5> rhs;
+    const auto zeros = lu.solve(rhs);
+    for (std::size_t j = 0; j < rhs.columns; ++j)
+        for (std::size_t i = 0; i < n; ++i) {
+            CHECK(zeros(i, j) == 0);
+            CHECK(std::signbit(zeros(i, j)) == std::signbit(lu.factors(i, i)));
+        }
+    // A negative zero inside the last column must survive the permutation
+    // and be divided by a negative pivot, leaving positive zero.
+    rhs(lu.permutation[n - 1], 4) = -0.0;
+    CHECK(!std::signbit(lu.solve(rhs)(n - 1, 4)));
+    rhs = {};
+    auto invalid = lu;
+    invalid.factors(0, n - 1) = std::numeric_limits<double>::infinity();
+    CHECK(!is_finite(invalid.solve(rhs)(0, 0)));
+    invalid = lu;
+    invalid.factors(n - 1, n - 1) = 0;
+    CHECK(!is_finite(invalid.solve(rhs)(n - 1, 0)));
+}
 CH_TEST(iteration_eigen_extreme_tangent) {
     // A rotation followed by a nontrivial permutation of repeated eigenvalues.
     // Check the association of every eigenvector with its sorted eigenvalue.
@@ -213,6 +247,7 @@ CH_TEST(iteration_eigen_extreme_tangent) {
     check_permutation.template operator()<5>();
     check_permutation.template operator()<8>();
     check_permutation.template operator()<17>();
+    check_permutation.template operator()<65>();
     mat2d a;
     a(0, 0) = 1;
     a(0, 1) = a(1, 0) = 1e-200;
@@ -225,6 +260,48 @@ CH_TEST(iteration_eigen_extreme_tangent) {
             {vec3d{2, 1, 0}, vec3d{1, 2, 0}, vec3d{0, 0, 4}}) * scale);
         CHECK(result && result->converged);
         NEAR(result->values / scale, vec3d{1, 3, 4}, 1e-12);
+    }
+}
+CH_TEST(iteration_eigen_packed_band) {
+    // Successive rotations introduce entries outside the input band.
+    constexpr std::size_t n = 65;
+    mat<double, n, n> a;
+    for (std::size_t i = 0; i < n; ++i) {
+        a(i, i) = double(i + 1);
+        if (i)
+            a(i - 1, i) = a(i, i - 1) = (i % 2 ? 0.35 : -0.25);
+    }
+    const auto initial = symmetric_eigen(a, epsilon<double>, 0);
+    CHECK(initial && !initial->converged && initial->sweeps == 0);
+    const auto partial = symmetric_eigen(a, epsilon<double>, 1);
+    CHECK(partial && !partial->converged && partial->sweeps == 1);
+    const auto e = symmetric_eigen(a);
+    CHECK(e && e->converged && e->sweeps > 1);
+    for (std::size_t j = 0; j < n; ++j) {
+        const auto v = e->vectors.column(j);
+        NEAR(a * v, v * e->values[j], 2e-12);
+    }
+    NEAR(transpose(e->vectors) * e->vectors, (mat<double, n, n>::identity()), 2e-12);
+
+    // A nonzero outside the band still participates in symmetry validation.
+    a(0, n - 1) = 0.25;
+    a(n - 1, 0) = 0.25 + 1e-14;
+    CHECK(symmetric_eigen(a, epsilon<double>, 0));
+    CHECK(!symmetric_eigen(a, 0.0, 0));
+
+    // Rotations in the last column can create new entries in the small
+    // leading block. The next sweep must reconsider that block.
+    a = {};
+    for (std::size_t i = 0; i < n; ++i)
+        a(i, i) = double(i + 1);
+    a(0, 1) = a(1, 0) = 1e-16;
+    a(0, n - 1) = a(n - 1, 0) = 2;
+    a(1, n - 1) = a(n - 1, 1) = -3;
+    const auto corner = symmetric_eigen(a);
+    CHECK(corner && corner->converged && corner->sweeps > 1);
+    for (std::size_t j = 0; j < n; ++j) {
+        const auto v = corner->vectors.column(j);
+        NEAR(a * v, v * corner->values[j], 2e-12);
     }
 }
 CH_TEST(iteration_bezier_bounded_float) {

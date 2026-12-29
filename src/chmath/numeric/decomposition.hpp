@@ -601,6 +601,56 @@ template <floating T, std::size_t N>
         sort_unrotated_eigenpairs(result);
     return true;
 }
+
+// Keep the upper triangle in contiguous columns. Only one pivot row is
+// needed at a time, so the other half of the square can be omitted.
+template <floating T, std::size_t N> struct jacobi_triangle {
+    std::array<T, N * (N + 1) / 2> data;
+
+    [[nodiscard]] T &operator()(std::size_t i, std::size_t j) noexcept {
+        return data[j * (j + 1) / 2 + i];
+    }
+
+    [[nodiscard]] bool initialize(const mat<T, N, N> &input, T scale, T tolerance,
+                                  std::size_t gaps) noexcept {
+        if (gaps) {
+            // The leading block has already been checked for exact zeros.
+            std::fill_n(data.data(), gaps * (gaps + 1) / 2, T(0));
+            for (std::size_t j = 0; j < gaps; ++j)
+                (*this)(j, j) = input(j, j) / scale;
+        }
+        for (std::size_t j = gaps; j < N; ++j) {
+            for (std::size_t i = 0; i <= j; ++i)
+                (*this)(i, j) = input(i, j) / scale;
+            for (std::size_t i = 0; i < j; ++i) {
+                // Identical entries already have the scaled average. A
+                // zero of either sign is inactive in a Jacobi sweep.
+                if (input(i, j) == input(j, i))
+                    continue;
+                T &x = (*this)(i, j);
+                const T y = input(j, i) / scale;
+                if (!almost_equal_value(x, y, tolerance, tolerance))
+                    return false;
+                x = (x + y) / T(2);
+            }
+        }
+        return true;
+    }
+
+    // Start at the far corner so a dense matrix usually needs one probe.
+    // Entries below the rotation tolerance can still contribute later.
+    [[nodiscard]] std::size_t bandwidth() noexcept {
+        std::size_t band = 1;
+        for (std::size_t j = N; j-- > band;)
+            for (std::size_t i = 0; i + band <= j; ++i)
+                if ((*this)(i, j) != T(0)) {
+                    band = j + 1 - i;
+                    break;
+                }
+        return band;
+    }
+};
+
 template <floating T, std::size_t N>
 [[nodiscard]] inline std::optional<symmetric_eigen_result<T, N>>
 eigen_general(const mat<T, N, N> &input, T tolerance, std::size_t max_sweeps,
@@ -652,51 +702,94 @@ eigen_general(const mat<T, N, N> &input, T tolerance, std::size_t max_sweeps,
             return storage;
         }
     }
-    // Align the large workspace for the repeated column rotations.
-    alignas(N >= 64 ? 64 : alignof(mat<T, N, N>))
-        auto a = !use_permutation ? input / scale : input;
-    if constexpr (use_permutation) {
-        if (gaps == 0) {
-            a /= scale;
-        } else {
-            // Division by a finite positive scale preserves both signs of zero.
-            for (std::size_t i = 0; i < gaps; ++i)
-                a(i, i) /= scale;
-            for (std::size_t k = gaps * (N + 1); k < a.elements.size(); ++k)
-                a.elements[k] /= scale;
+    constexpr bool packed = N >= 64 && (std::same_as<T, float> || std::same_as<T, double>);
+    using workspace = std::conditional_t<packed, jacobi_triangle<T, N>, mat<T, N, N>>;
+    alignas(N >= 64 ? 64 : alignof(workspace)) workspace a;
+    alignas(packed ? 64 : alignof(T)) std::array<T, packed ? N : 0> row;
+    if constexpr (packed) {
+        if (!a.initialize(input, scale, tolerance, gaps))
+            return storage;
+    } else {
+        a = !use_permutation ? input / scale : input;
+        if constexpr (use_permutation) {
+            if (gaps == 0) {
+                a /= scale;
+            } else {
+                // Division by a finite positive scale preserves both signs of zero.
+                for (std::size_t i = 0; i < gaps; ++i)
+                    a(i, i) /= scale;
+                for (std::size_t k = gaps * (N + 1); k < a.elements.size(); ++k)
+                    a.elements[k] /= scale;
+            }
         }
+        // Symmetry validation and symmetrization in one pass: element (i,j) of
+        // (a + transpose(a))/2 is (a(i,j) + a(j,i))/2, and checking the upper
+        // triangle against its mirror is exactly the almost_equal(a, transpose(a))
+        // test the general form would perform. This removes two full-matrix
+        // temporaries and passes.
+        for (std::size_t i = 0; i < N; ++i)
+            for (std::size_t j = i + 1; j < N; ++j) {
+                if (!detail::almost_equal_value(a(i, j), a(j, i), tolerance, tolerance))
+                    return storage;
+                a(i, j) = (a(i, j) + a(j, i)) / T(2);
+            }
     }
-    // Symmetry validation and symmetrization in one pass: element (i,j) of
-    // (a + transpose(a))/2 is (a(i,j) + a(j,i))/2, and checking the upper
-    // triangle against its mirror is exactly the almost_equal(a, transpose(a))
-    // test the general form would perform. This removes two full-matrix
-    // temporaries and passes.
-    for (std::size_t i = 0; i < N; ++i)
-        for (std::size_t j = i + 1; j < N; ++j) {
-            if (!detail::almost_equal_value(a(i, j), a(j, i), tolerance, tolerance))
-                return storage;
-            a(i, j) = (a(i, j) + a(j, i)) / T(2);
-        }
     auto &result = storage.emplace();
     for (std::size_t sweep = 0; sweep <= max_sweeps; ++sweep) {
         bool needs_rotation = false;
-        for (std::size_t j = 1; j < N && !needs_rotation; ++j)
-            for (std::size_t i = 0; i < j; ++i)
-                if (std::abs(a(i, j)) > tolerance) {
-                    needs_rotation = true;
+        std::size_t first_column = 1;
+        if constexpr (packed) {
+            for (; first_column < N; ++first_column) {
+                unsigned active = 0;
+#if defined(__clang__)
+#pragma clang loop unroll_count(4)
+#endif
+                for (std::size_t i = 0; i < first_column; ++i)
+                    active |= static_cast<unsigned>(std::abs(a(i, first_column)) > tolerance);
+                if (active)
                     break;
-                }
+            }
+            needs_rotation = first_column < N;
+        } else {
+            for (std::size_t j = 1; j < N && !needs_rotation; ++j)
+                for (std::size_t i = 0; i < j; ++i)
+                    if (std::abs(a(i, j)) > tolerance) {
+                        needs_rotation = true;
+                        break;
+                    }
+        }
         if (!needs_rotation) {
             result.converged = true;
             break;
         }
         if (sweep == max_sweeps)
             break;
-        for (std::size_t p = 0; p < N; ++p)
-            for (std::size_t q = p + 1; q < N; ++q) {
-                const T apq = a(p, q);
+        std::size_t band = N, end = N;
+        if constexpr (packed) {
+            band = a.bandwidth();
+            end = 0;
+        }
+        for (std::size_t p = 0; p < N; ++p) {
+            // The band bounds the original support of untouched rows.
+            // Keep the largest end visited so far to include all fill-in.
+            if constexpr (packed)
+                end = std::max(end, std::min(N, p + band));
+            std::size_t loaded = 0;
+            // An earlier rotation touches only its already processed row and
+            // a column >= first_column. Unvisited pairs in the prefix stay small.
+            for (std::size_t q = std::max(p + 1, first_column); q < end; ++q) {
+                const T apq = packed && loaded ? row[q] : a(p, q);
                 if (std::abs(apq) <= tolerance)
                     continue;
+                if constexpr (packed) {
+                    end = std::max(end, std::min(N, q + band));
+                    if (!loaded) {
+                        std::copy_n(&a(0, p), p + 1, row.data());
+                        loaded = p + 1;
+                    }
+                    for (; loaded < end; ++loaded)
+                        row[loaded] = a(p, loaded);
+                }
                 // Rotation angle from the Jacobi tangent formula: one hypot and
                 // one square root replace atan2 + cos + sin. hypot keeps the
                 // tangent finite for very large off-diagonal ratios.
@@ -708,25 +801,55 @@ eigen_general(const mat<T, N, N> &input, T tolerance, std::size_t max_sweeps,
                 const T t = std::copysign(T(1), theta) / (std::abs(theta) + hypotenuse);
                 const T c = T(1) / std::sqrt(T(1) + t * t), s = t * c;
                 const T app = a(p, p), aqq = a(q, q);
-                // Only the upper triangle is read by subsequent Jacobi rotations.
-                // The pair of entries has a different orientation in each range.
                 const auto rotate_pair = [c, s](T &left, T &right) {
                     const T x = left, y = right;
                     left = c * x - s * y;
                     right = s * x + c * y;
                 };
-                for (std::size_t k = 0; k < p; ++k)
-                    rotate_pair(a(k, p), a(k, q));
-                for (std::size_t k = p + 1; k < q; ++k)
-                    rotate_pair(a(p, k), a(k, q));
-                for (std::size_t k = q + 1; k < N; ++k)
-                    rotate_pair(a(p, k), a(q, k));
+                if constexpr (packed) {
+                    // Rotate the contiguous prefix together. The entry at p
+                    // is temporary. The diagonal is computed separately below.
+#if defined(__clang__)
+#pragma clang loop unroll_count(2)
+#endif
+                    for (std::size_t k = 0; k < q; ++k)
+                        rotate_pair(row[k], a(k, q));
+#if defined(__clang__)
+#pragma clang loop unroll_count(2)
+#endif
+                    for (std::size_t k = q + 1; k < end; ++k)
+                        rotate_pair(row[k], a(q, k));
+                } else {
+                    for (std::size_t k = 0; k < p; ++k)
+                        rotate_pair(a(k, p), a(k, q));
+                    for (std::size_t k = p + 1; k < q; ++k)
+                        rotate_pair(a(p, k), a(k, q));
+                    for (std::size_t k = q + 1; k < N; ++k)
+                        rotate_pair(a(p, k), a(q, k));
+                }
                 a(p, p) = c * c * app - T(2) * s * c * apq + s * s * aqq;
                 a(q, q) = s * s * app + T(2) * s * c * apq + c * c * aqq;
-                a(p, q) = T(0);
-                for (std::size_t k = 0; k < N; ++k)
-                    rotate_pair(result.vectors(k, p), result.vectors(k, q));
+                if constexpr (packed) {
+                    row[q] = T(0);
+#if defined(__clang__)
+#pragma clang loop unroll_count(2)
+#endif
+                    for (std::size_t k = 0; k < N; ++k)
+                        rotate_pair(result.vectors(k, p), result.vectors(k, q));
+                } else {
+                    a(p, q) = T(0);
+                    for (std::size_t k = 0; k < N; ++k)
+                        rotate_pair(result.vectors(k, p), result.vectors(k, q));
+                }
             }
+            if constexpr (packed) {
+                if (loaded) {
+                    std::copy_n(row.data(), p, &a(0, p));
+                    for (std::size_t k = p + 1; k < end; ++k)
+                        a(p, k) = row[k];
+                }
+            }
+        }
         ++result.sweeps;
     }
     for (std::size_t i = 0; i < N; ++i)

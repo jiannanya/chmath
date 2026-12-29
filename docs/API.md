@@ -47,7 +47,7 @@ if (lu) {
 | `solve(A,b,tolerance)` | 验证 b 与有限输出，失败返回空 |
 | `lu.solve(b)` | 已有分解的快速求解；要求 b 有限且输出可表示 |
 | `solve(A,B,tolerance)` | B 为 N×M 矩阵，各列为一个右端；验证输入和结果，返回 `optional<mat<T,N,M>>` |
-| `lu.solve(B)` | 一次处理 M 个右端，共享对角倒数；要求 B 有限、结果可表示 |
+| `lu.solve(B)` | 一次求解 M 个右端，同组列共享对角倒数。要求 B 有限、结果可表示 |
 | `inverse(A,tolerance)` | 一次 LU + 多右端回代；奇异、容差内退化或非有限输出返回空 |
 | `determinant(A)` | 默认不截断小主元；对中间上溢/下溢采用指数缩放重算；非有限输入返回 NaN，最终结果仍可能超出表示范围 |
 | `cholesky(A,tolerance)` | 对称正定矩阵的下三角 L，满足 `A=L*transpose(L)` |
